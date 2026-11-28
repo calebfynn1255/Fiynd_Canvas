@@ -1,0 +1,5 @@
+C:\Users\Fynn\.gemini\antigravity\scratch\WindowsOpenCanvas\publish\FiyndCanvas.exe
+C:\Users\Fynn\.gemini\antigravity\scratch\WindowsOpenCanvas\publish\FiyndCanvas.dll
+C:\Users\Fynn\.gemini\antigravity\scratch\WindowsOpenCanvas\publish\FiyndCanvas.deps.json
+C:\Users\Fynn\.gemini\antigravity\scratch\WindowsOpenCanvas\publish\FiyndCanvas.runtimeconfig.json
+C:\Users\Fynn\.gemini\antigravity\scratch\WindowsOpenCanvas\publish\FiyndCanvas.pdb

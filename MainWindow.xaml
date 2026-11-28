@@ -1,0 +1,454 @@
+﻿<Window x:Class="WindowsOpenCanvas.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Fiynd Canvas"
+        Icon="Assets/fiynd_canvas.ico"
+        Width="780"
+        Height="760"
+        MinWidth="700"
+        MinHeight="600"
+        WindowStartupLocation="CenterScreen"
+        Background="#0F172A">
+    <Window.Resources>
+        <!-- Ensure all native WPF popups/controls (ComboBox dropdowns, ListBox items, etc.) use dark theme colors -->
+        <SolidColorBrush x:Key="{x:Static SystemColors.WindowBrushKey}" Color="#1E293B"/>
+        <SolidColorBrush x:Key="{x:Static SystemColors.WindowTextBrushKey}" Color="#F8FAFC"/>
+        <SolidColorBrush x:Key="{x:Static SystemColors.ControlBrushKey}" Color="#1E293B"/>
+        <SolidColorBrush x:Key="{x:Static SystemColors.ControlTextBrushKey}" Color="#F8FAFC"/>
+        <SolidColorBrush x:Key="{x:Static SystemColors.HighlightBrushKey}" Color="#0284C7"/>
+        <SolidColorBrush x:Key="{x:Static SystemColors.HighlightTextBrushKey}" Color="#FFFFFF"/>
+        <SolidColorBrush x:Key="{x:Static SystemColors.InactiveSelectionHighlightBrushKey}" Color="#334155"/>
+        <SolidColorBrush x:Key="{x:Static SystemColors.InactiveSelectionHighlightTextBrushKey}" Color="#F8FAFC"/>
+
+        <Style TargetType="ComboBox">
+            <Setter Property="Background" Value="#0F172A"/>
+            <Setter Property="Foreground" Value="#F8FAFC"/>
+            <Setter Property="BorderBrush" Value="#334155"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="Padding" Value="10,6"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ComboBox">
+                        <Grid>
+                            <ToggleButton Name="ToggleButton"
+                                          Focusable="false"
+                                          IsChecked="{Binding Path=IsDropDownOpen, Mode=TwoWay, RelativeSource={RelativeSource TemplatedParent}}"
+                                          ClickMode="Press"
+                                          Background="{TemplateBinding Background}"
+                                          BorderBrush="{TemplateBinding BorderBrush}"
+                                          BorderThickness="{TemplateBinding BorderThickness}">
+                                <ToggleButton.Template>
+                                    <ControlTemplate TargetType="ToggleButton">
+                                        <Border x:Name="Border"
+                                                Background="#0F172A"
+                                                BorderBrush="#334155"
+                                                BorderThickness="1"
+                                                CornerRadius="5">
+                                            <Grid>
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="*"/>
+                                                    <ColumnDefinition Width="28"/>
+                                                </Grid.ColumnDefinitions>
+                                                <Path Grid.Column="1" HorizontalAlignment="Center" VerticalAlignment="Center"
+                                                      Data="M 0 0 L 4 4 L 8 0 Z" Fill="#94A3B8"/>
+                                            </Grid>
+                                        </Border>
+                                        <ControlTemplate.Triggers>
+                                            <Trigger Property="IsMouseOver" Value="True">
+                                                <Setter TargetName="Border" Property="BorderBrush" Value="#38BDF8"/>
+                                            </Trigger>
+                                        </ControlTemplate.Triggers>
+                                    </ControlTemplate>
+                                </ToggleButton.Template>
+                            </ToggleButton>
+                            <ContentPresenter Name="ContentSite"
+                                              IsHitTestVisible="False"
+                                              Content="{TemplateBinding SelectionBoxItem}"
+                                              ContentTemplate="{TemplateBinding SelectionBoxItemTemplate}"
+                                              ContentTemplateSelector="{TemplateBinding ItemTemplateSelector}"
+                                              Margin="10,5,30,5"
+                                              VerticalAlignment="Center"
+                                              HorizontalAlignment="Left"/>
+                            <Popup Name="Popup"
+                                   Placement="Bottom"
+                                   IsOpen="{TemplateBinding IsDropDownOpen}"
+                                   AllowsTransparency="True"
+                                   Focusable="False"
+                                   PopupAnimation="Slide">
+                                <Grid Name="DropDown"
+                                      SnapsToDevicePixels="True"
+                                      MinWidth="{TemplateBinding ActualWidth}"
+                                      MaxHeight="{TemplateBinding MaxDropDownHeight}">
+                                    <Border x:Name="DropDownBorder"
+                                            Background="#1E293B"
+                                            BorderThickness="1"
+                                            BorderBrush="#334155"
+                                            CornerRadius="5"/>
+                                    <ScrollViewer Margin="2" SnapsToDevicePixels="True">
+                                        <StackPanel IsItemsHost="True" KeyboardNavigation.DirectionalNavigation="Contained"/>
+                                    </ScrollViewer>
+                                </Grid>
+                            </Popup>
+                        </Grid>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+            <Setter Property="ItemContainerStyle">
+                <Setter.Value>
+                    <Style TargetType="ComboBoxItem">
+                        <Setter Property="Background" Value="#1E293B"/>
+                        <Setter Property="Foreground" Value="#F8FAFC"/>
+                        <Setter Property="Padding" Value="10,6"/>
+                        <Style.Triggers>
+                            <Trigger Property="IsHighlighted" Value="True">
+                                <Setter Property="Background" Value="#0284C7"/>
+                                <Setter Property="Foreground" Value="#FFFFFF"/>
+                            </Trigger>
+                        </Style.Triggers>
+                    </Style>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <Style x:Key="CardStyle" TargetType="Border">
+            <Setter Property="Background" Value="#1E293B"/>
+            <Setter Property="CornerRadius" Value="10"/>
+            <Setter Property="Padding" Value="16"/>
+            <Setter Property="Margin" Value="0,0,0,12"/>
+            <Setter Property="BorderBrush" Value="#334155"/>
+            <Setter Property="BorderThickness" Value="1"/>
+        </Style>
+        <Style x:Key="SectionHeader" TargetType="TextBlock">
+            <Setter Property="FontSize" Value="14"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+            <Setter Property="Foreground" Value="#38BDF8"/>
+            <Setter Property="Margin" Value="0,0,0,10"/>
+        </Style>
+        <Style x:Key="MutedLabel" TargetType="TextBlock">
+            <Setter Property="FontSize" Value="12"/>
+            <Setter Property="Foreground" Value="#94A3B8"/>
+        </Style>
+        <Style x:Key="ActionButton" TargetType="Button">
+            <Setter Property="Background" Value="#334155"/>
+            <Setter Property="Foreground" Value="#F8FAFC"/>
+            <Setter Property="BorderThickness" Value="0"/>
+            <Setter Property="Padding" Value="12,6"/>
+            <Setter Property="Cursor" Value="Hand"/>
+        </Style>
+        <Style x:Key="PrimaryButton" TargetType="Button" BasedOn="{StaticResource ActionButton}">
+            <Setter Property="Background" Value="#0284C7"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+        </Style>
+    </Window.Resources>
+
+    <Grid Margin="20">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+
+        <!-- Header -->
+        <Grid Grid.Row="0" Margin="0,0,0,16">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="Auto"/>
+            </Grid.ColumnDefinitions>
+            <StackPanel>
+                <TextBlock Text="Fiynd Canvas" FontSize="22" FontWeight="Bold" Foreground="#F8FAFC"/>
+                <TextBlock Text="One application gets the stage; others wait at the edges, ready to take over."
+                           Style="{StaticResource MutedLabel}" Margin="0,2,0,0"/>
+            </StackPanel>
+            <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                <Button Content="Set &amp; Activate" Style="{StaticResource PrimaryButton}" Margin="0,0,12,0" Click="OnSetAndActivateClick" ToolTip="Apply your window arrangement and enable Fiynd Canvas"/>
+                <CheckBox x:Name="EnabledCheckBox"
+                          VerticalAlignment="Center"
+                          FontSize="14"
+                          FontWeight="SemiBold"
+                          Foreground="#F8FAFC"
+                          Content="Enable Fiynd Canvas"
+                          Checked="OnSettingChanged"
+                          Unchecked="OnSettingChanged"/>
+            </StackPanel>
+        </Grid>
+
+        <!-- Main Scrollable Settings -->
+        <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" Padding="0,0,6,0">
+            <StackPanel>
+                <!-- Desktops & Displays Card -->
+                <Border Style="{StaticResource CardStyle}">
+                    <StackPanel>
+                        <TextBlock Text="Desktops &amp; Displays" Style="{StaticResource SectionHeader}"/>
+                        <TextBlock Text="Choose which displays Open Canvas should manage:" Style="{StaticResource MutedLabel}" Margin="0,0,0,8"/>
+                        <StackPanel x:Name="MonitorsPanel" Margin="0,0,0,12"/>
+                        <TextBlock Text="Choose which Windows Virtual Desktops Open Canvas should manage:" Style="{StaticResource MutedLabel}" Margin="0,0,0,8"/>
+                        <StackPanel x:Name="VirtualDesktopsPanel" Margin="0,0,0,10"/>
+                        <CheckBox x:Name="VirtualDesktopOnlyCheckBox"
+                                  Content="Only manage windows on the current Windows Virtual Desktop"
+                                  Foreground="#F1F5F9"
+                                  Checked="OnSettingChanged"
+                                  Unchecked="OnSettingChanged"/>
+                    </StackPanel>
+                </Border>
+
+                <!-- Layout Card -->
+                <Border Style="{StaticResource CardStyle}">
+                    <StackPanel>
+                        <TextBlock Text="Canvas Layout &amp; Positioning" Style="{StaticResource SectionHeader}"/>
+
+                        <Grid Margin="0,0,0,10">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="200"/>
+                                <ColumnDefinition Width="Auto"/>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="50"/>
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Text="Active Window Width" VerticalAlignment="Center"/>
+                            <StackPanel Grid.Column="1" Orientation="Horizontal" Margin="0,0,10,0">
+                                <Button Content="70%" Tag="70" Padding="8,4" Margin="0,0,4,0" Style="{StaticResource ActionButton}" Click="OnWidthPresetClick"/>
+                                <Button Content="80%" Tag="80" Padding="8,4" Margin="0,0,4,0" Style="{StaticResource ActionButton}" Click="OnWidthPresetClick"/>
+                                <Button Content="90%" Tag="90" Padding="8,4" Style="{StaticResource ActionButton}" Click="OnWidthPresetClick"/>
+                            </StackPanel>
+                            <Slider x:Name="ActiveWidthSlider" Grid.Column="2" Minimum="60" Maximum="95" TickFrequency="1" IsSnapToTickEnabled="True" VerticalAlignment="Center" ValueChanged="OnSliderChanged"/>
+                            <TextBlock x:Name="ActiveWidthValue" Grid.Column="3" HorizontalAlignment="Right" VerticalAlignment="Center"/>
+                        </Grid>
+
+                        <Grid Margin="0,0,0,10">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="200"/>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="50"/>
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Text="Secondary Strip Visibility" VerticalAlignment="Center"/>
+                            <Slider x:Name="SecondaryStripSlider" Grid.Column="1" Minimum="5" Maximum="40" TickFrequency="1" IsSnapToTickEnabled="True" ValueChanged="OnSliderChanged"/>
+                            <TextBlock x:Name="SecondaryStripValue" Grid.Column="2" HorizontalAlignment="Right" VerticalAlignment="Center"/>
+                        </Grid>
+
+                        <Grid Margin="0,0,0,10">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="200"/>
+                                <ColumnDefinition Width="*"/>
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Text="Positioning Strategy" VerticalAlignment="Center"/>
+                            <ComboBox x:Name="PositioningCombo" Grid.Column="1" SelectionChanged="OnComboChanged">
+                                <ComboBoxItem Content="Alternating Left / Right" Tag="AlternatingLeftRight"/>
+                                <ComboBoxItem Content="Remain on the side it was" Tag="KeepSide"/>
+                                <ComboBoxItem Content="Right Edge Only" Tag="RightOnly"/>
+                                <ComboBoxItem Content="Left Edge Only" Tag="LeftOnly"/>
+                            </ComboBox>
+                        </Grid>
+
+                        <Grid Margin="0,0,0,10">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="200"/>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="50"/>
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Text="Max Managed Windows" VerticalAlignment="Center"/>
+                            <Slider x:Name="MaxWindowsSlider" Grid.Column="1" Minimum="2" Maximum="10" TickFrequency="1" IsSnapToTickEnabled="True" ValueChanged="OnSliderChanged"/>
+                            <TextBlock x:Name="MaxWindowsValue" Grid.Column="2" HorizontalAlignment="Right" VerticalAlignment="Center"/>
+                        </Grid>
+
+                        <Grid Margin="0,0,0,10">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="200"/>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="50"/>
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Text="Gap Between Stage &amp; Strips" VerticalAlignment="Center"/>
+                            <Slider x:Name="WindowGapSlider" Grid.Column="1" Minimum="0" Maximum="24" TickFrequency="2" IsSnapToTickEnabled="True" ValueChanged="OnSliderChanged"/>
+                            <TextBlock x:Name="WindowGapValue" Grid.Column="2" HorizontalAlignment="Right" VerticalAlignment="Center"/>
+                        </Grid>
+
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="200"/>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="50"/>
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Text="Top / Bottom Padding" VerticalAlignment="Center"/>
+                            <Slider x:Name="VerticalPaddingSlider" Grid.Column="1" Minimum="0" Maximum="24" TickFrequency="2" IsSnapToTickEnabled="True" ValueChanged="OnSliderChanged"/>
+                            <TextBlock x:Name="VerticalPaddingValue" Grid.Column="2" HorizontalAlignment="Right" VerticalAlignment="Center"/>
+                        </Grid>
+                    </StackPanel>
+                </Border>
+
+                <!-- Switching & Animation Card -->
+                <Border Style="{StaticResource CardStyle}">
+                    <StackPanel>
+                        <TextBlock Text="Switching &amp; Animations" Style="{StaticResource SectionHeader}"/>
+
+                        <Grid Margin="0,0,0,10">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="200"/>
+                                <ColumnDefinition Width="*"/>
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Text="Window Switch Mode" VerticalAlignment="Center"/>
+                            <ComboBox x:Name="SwitchModeCombo" Grid.Column="1" SelectionChanged="OnComboChanged">
+                                <ComboBoxItem Content="Click Only (Switch when clicking a strip)" Tag="ClickOnly"/>
+                                <ComboBoxItem Content="Hover Only (Switch when hovering a strip)" Tag="HoverOnly"/>
+                                <ComboBoxItem Content="Hover + Click (Both enabled)" Tag="HoverAndClick"/>
+                            </ComboBox>
+                        </Grid>
+
+                        <CheckBox x:Name="QuickHoverCheckBox"
+                                  Content="Hover to switch (move pointer back into active window to re-arm)"
+                                  Foreground="#F1F5F9"
+                                  Margin="0,0,0,10"
+                                  Checked="OnQuickHoverChanged"
+                                  Unchecked="OnQuickHoverChanged"/>
+
+                        <Grid Margin="0,0,0,10">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="200"/>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="64"/>
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Text="Hover Activation Delay" VerticalAlignment="Center"/>
+                            <Slider x:Name="HoverDelaySlider" Grid.Column="1" Minimum="100" Maximum="1500" TickFrequency="50" IsSnapToTickEnabled="True" ValueChanged="OnSliderChanged"/>
+                            <TextBlock x:Name="HoverDelayValue" Grid.Column="2" HorizontalAlignment="Right" VerticalAlignment="Center"/>
+                        </Grid>
+
+                        <Grid Margin="0,0,0,10">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="200"/>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="64"/>
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Text="Animation Duration" VerticalAlignment="Center"/>
+                            <Slider x:Name="AnimDurationSlider" Grid.Column="1" Minimum="0" Maximum="500" TickFrequency="20" IsSnapToTickEnabled="True" ValueChanged="OnSliderChanged"/>
+                            <TextBlock x:Name="AnimDurationValue" Grid.Column="2" HorizontalAlignment="Right" VerticalAlignment="Center"/>
+                        </Grid>
+
+                        <Grid Margin="0,0,0,10">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="200"/>
+                                <ColumnDefinition Width="*"/>
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Text="Animation Easing" VerticalAlignment="Center"/>
+                            <ComboBox x:Name="EasingCombo" Grid.Column="1" SelectionChanged="OnComboChanged">
+                                <ComboBoxItem Content="Cubic Out (Smooth)" Tag="CubicOut"/>
+                                <ComboBoxItem Content="Quint Out (Snappy)" Tag="QuintOut"/>
+                                <ComboBoxItem Content="Ease In-Out" Tag="EaseInOut"/>
+                                <ComboBoxItem Content="Linear" Tag="Linear"/>
+                            </ComboBox>
+                        </Grid>
+
+                        <CheckBox x:Name="AutoManageCheckBox" Content="Auto-manage newly opened windows" Foreground="#F1F5F9" Checked="OnSettingChanged" Unchecked="OnSettingChanged"/>
+                    </StackPanel>
+                </Border>
+
+                <!-- Managed Windows Card -->
+                <Border Style="{StaticResource CardStyle}">
+                    <StackPanel>
+                        <Grid Margin="0,0,0,8">
+                            <TextBlock Text="Desktop Preview &amp; Window Arrangement" Style="{StaticResource SectionHeader}" Margin="0" VerticalAlignment="Center"/>
+                            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                                <Button Content="◀ Prev" Padding="10,4" Margin="0,0,6,0" Style="{StaticResource ActionButton}" Click="OnPrevDesktopClick"/>
+                                <TextBlock x:Name="DesktopPagerLabel" Text="Display 1 • Desktop 1" VerticalAlignment="Center" Margin="4,0" Foreground="#F8FAFC" FontWeight="SemiBold"/>
+                                <Button Content="Next ▶" Padding="10,4" Margin="6,0,10,0" Style="{StaticResource ActionButton}" Click="OnNextDesktopClick"/>
+                                <Button Content="Rescan" Padding="10,4" Style="{StaticResource ActionButton}" Click="OnRescanClick"/>
+                            </StackPanel>
+                        </Grid>
+
+                        <!-- Visual Desktop Model -->
+                        <Border Background="#0F172A" BorderBrush="#334155" BorderThickness="1" CornerRadius="8" Padding="8" Margin="0,0,0,10" Height="110">
+                            <Grid x:Name="DesktopPreviewGrid"/>
+                        </Border>
+
+                        <TextBlock Text="Use 'Main' to set the center stage app, or 'L' / 'Auto' / 'R' to place secondary strips:" Style="{StaticResource MutedLabel}" Margin="0,0,0,6"/>
+                        <ListBox x:Name="ManagedWindowsList"
+                                 Height="170"
+                                 Background="#0F172A"
+                                 BorderBrush="#334155"
+                                 Foreground="#F1F5F9">
+                            <ListBox.ItemTemplate>
+                                <DataTemplate>
+                                    <Grid Margin="2">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="52"/>
+                                            <ColumnDefinition Width="95"/>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="Auto"/>
+                                        </Grid.ColumnDefinitions>
+                                        <Border Background="{Binding RoleBg}" CornerRadius="4" Padding="4,2" Margin="0,0,6,0" VerticalAlignment="Center">
+                                            <TextBlock Text="{Binding RoleBadge}" FontSize="10" FontWeight="Bold" Foreground="#FFFFFF" HorizontalAlignment="Center"/>
+                                        </Border>
+                                        <TextBlock Grid.Column="1" Text="{Binding ProcessName}" FontWeight="SemiBold" Foreground="#F8FAFC" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+                                        <TextBlock Grid.Column="2" Text="{Binding Title}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" Margin="6,0" Foreground="#94A3B8"/>
+                                        <StackPanel Grid.Column="3" Orientation="Horizontal">
+                                            <Button Content="Main" Padding="7,3" Margin="0,0,4,0" Background="{Binding MainBg}" Foreground="#F8FAFC" BorderThickness="0" Cursor="Hand" Tag="{Binding Hwnd}" Click="OnSetMainClick" ToolTip="Set as Main (Stage) window"/>
+                                            <Button Content="▲" Padding="5,3" Margin="0,0,2,0" Style="{StaticResource ActionButton}" Tag="{Binding Hwnd}" Click="OnMoveUpClick" ToolTip="Move up in order"/>
+                                            <Button Content="▼" Padding="5,3" Margin="0,0,4,0" Style="{StaticResource ActionButton}" Tag="{Binding Hwnd}" Click="OnMoveDownClick" ToolTip="Move down in order"/>
+                                            <Button Content="L" Padding="6,3" Margin="0,0,2,0" Background="{Binding LeftBg}" Foreground="#F8FAFC" BorderThickness="0" Cursor="Hand" Tag="{Binding Hwnd}" Click="OnPinLeftClick" ToolTip="Move to Left 10% strip"/>
+                                            <Button Content="Auto" Padding="6,3" Margin="0,0,2,0" Background="{Binding AutoBg}" Foreground="#F8FAFC" BorderThickness="0" Cursor="Hand" Tag="{Binding Hwnd}" Click="OnPinAutoClick" ToolTip="Auto edge placement"/>
+                                            <Button Content="R" Padding="6,3" Margin="0,0,4,0" Background="{Binding RightBg}" Foreground="#F8FAFC" BorderThickness="0" Cursor="Hand" Tag="{Binding Hwnd}" Click="OnPinRightClick" ToolTip="Move to Right 10% strip"/>
+                                            <Button Content="Remove" Padding="7,3" Margin="0,0,3,0" Style="{StaticResource ActionButton}" Tag="{Binding Hwnd}" Click="OnRemoveWindowClick"/>
+                                            <Button Content="Exclude" Padding="7,3" Style="{StaticResource ActionButton}" Tag="{Binding ProcessName}" Click="OnExcludeProcessClick"/>
+                                        </StackPanel>
+                                    </Grid>
+                                </DataTemplate>
+                            </ListBox.ItemTemplate>
+                        </ListBox>
+                    </StackPanel>
+                </Border>
+
+                <!-- Exclusions Card -->
+                <Border Style="{StaticResource CardStyle}">
+                    <StackPanel>
+                        <TextBlock Text="Excluded Processes" Style="{StaticResource SectionHeader}"/>
+                        <Grid Margin="0,0,0,8">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <TextBox x:Name="ExcludeInputBox" Background="#0F172A" Foreground="#F8FAFC" BorderBrush="#334155" Padding="8,6" VerticalContentAlignment="Center"/>
+                            <Button Grid.Column="1" Content="Add Exclusion" Margin="8,0,0,0" Style="{StaticResource ActionButton}" Click="OnAddExclusionClick"/>
+                        </Grid>
+                        <ListBox x:Name="ExclusionsList" Height="90" Background="#0F172A" BorderBrush="#334155" Foreground="#F1F5F9">
+                            <ListBox.ItemTemplate>
+                                <DataTemplate>
+                                    <Grid Margin="2">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="Auto"/>
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock Text="{Binding}" VerticalAlignment="Center"/>
+                                        <Button Grid.Column="1" Content="Remove" Padding="8,2" Style="{StaticResource ActionButton}" Tag="{Binding}" Click="OnRemoveExclusionClick"/>
+                                    </Grid>
+                                </DataTemplate>
+                            </ListBox.ItemTemplate>
+                        </ListBox>
+                    </StackPanel>
+                </Border>
+            </StackPanel>
+        </ScrollViewer>
+
+        <!-- Footer -->
+        <Grid Grid.Row="2" Margin="0,12,0,0">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="Auto"/>
+            </Grid.ColumnDefinitions>
+            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                <CheckBox x:Name="StartupCheckBox"
+                          Content="Start with Windows"
+                          Margin="0,0,16,0"
+                          Foreground="#F1F5F9"
+                          Checked="OnSettingChanged"
+                          Unchecked="OnSettingChanged"/>
+                <CheckBox x:Name="MinimizeToTrayCheckBox"
+                          Content="Minimize to tray on X"
+                          Foreground="#F1F5F9"
+                          Checked="OnSettingChanged"
+                          Unchecked="OnSettingChanged"/>
+            </StackPanel>
+            <StackPanel Grid.Column="1" Orientation="Horizontal">
+                <Button Content="Reset Defaults" Style="{StaticResource ActionButton}" Margin="0,0,8,0" Click="OnResetDefaultsClick"/>
+                <Button Content="Restore All Windows" Style="{StaticResource ActionButton}" Margin="0,0,8,0" Click="OnRestoreAllClick"/>
+                <Button Content="Hide to Tray" Style="{StaticResource PrimaryButton}" Margin="0,0,8,0" Click="OnHideToTrayClick"/>
+                <Button Content="Quit" Style="{StaticResource ActionButton}" Click="OnQuitClick"/>
+            </StackPanel>
+        </Grid>
+    </Grid>
+</Window>

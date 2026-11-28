@@ -1,0 +1,648 @@
+using System.Windows.Threading;
+using WindowsOpenCanvas.Configuration;
+using WindowsOpenCanvas.Platform;
+
+namespace WindowsOpenCanvas.Core;
+
+internal sealed class OpenCanvasManager : IDisposable
+{
+    private readonly Dispatcher _dispatcher;
+    private readonly SettingsService _settingsService;
+    private readonly WinEventListener _winEvents;
+    private readonly LayoutEngine _layoutEngine;
+    private readonly TransitionAnimator _animator;
+    private readonly HoverSwitchController _hoverController;
+    private readonly uint _currentPid;
+
+    private readonly Dictionary<IntPtr, ManagedWindow> _windows = new();
+    private readonly Dictionary<IntPtr, IntPtr> _activePerMonitor = new();
+    private Guid? _lastDesktopId;
+    private bool _engineActive;
+    private DateTime _suppressForegroundUntilUtc = DateTime.MinValue;
+
+    public AppSettings Settings { get; private set; }
+    public event Action? StateChanged;
+
+    public OpenCanvasManager(Dispatcher dispatcher, SettingsService settingsService)
+    {
+        _dispatcher = dispatcher;
+        _settingsService = settingsService;
+        Settings = _settingsService.Load();
+        _currentPid = (uint)Environment.ProcessId;
+
+        _winEvents = new WinEventListener();
+        _layoutEngine = new LayoutEngine();
+        _animator = new TransitionAnimator(_dispatcher);
+        _hoverController = new HoverSwitchController(
+            _dispatcher,
+            () => _animator.IsInCooldown,
+            () => _windows.Values.ToList(),
+            () => NativeMethods.GetForegroundWindow(),
+            () => Settings);
+
+        WireEvents();
+    }
+
+    private void WireEvents()
+    {
+        _winEvents.ForegroundChanged += hwnd => RunOnUi(() => OnForegroundChanged(hwnd));
+        _winEvents.WindowShownOrCreated += hwnd => RunOnUi(() => OnWindowShown(hwnd));
+        _winEvents.WindowDestroyedOrHidden += hwnd => RunOnUi(() => OnWindowClosedOrHidden(hwnd));
+        _winEvents.WindowMinimized += hwnd => RunOnUi(() => OnWindowMinimized(hwnd, true));
+        _winEvents.WindowRestored += hwnd => RunOnUi(() => OnWindowMinimized(hwnd, false));
+        _winEvents.WindowMoveSizeEnded += hwnd => RunOnUi(() => OnWindowMoveSizeEnded(hwnd));
+        _winEvents.WindowTitleChanged += hwnd => RunOnUi(() => OnWindowTitleChanged(hwnd));
+
+        _hoverController.HoverSwitchRequested += hwnd => RunOnUi(() => ActivateWindow(hwnd));
+    }
+
+    public void Start()
+    {
+        _winEvents.Start();
+        ScanEligibleWindows();
+        _engineActive = Settings.Enabled;
+
+        if (_engineActive)
+        {
+            _hoverController.Start();
+            RelayoutAllMonitors();
+        }
+    }
+
+    public bool IsMonitorEnabled(MonitorBounds mon) =>
+        Settings.EnabledMonitorIds.Count == 0 ||
+        Settings.EnabledMonitorIds.Contains(mon.DeviceName, StringComparer.OrdinalIgnoreCase);
+
+    public bool IsCurrentVirtualDesktopEnabled()
+    {
+        if (Settings.EnabledVirtualDesktopIds.Count == 0)
+            return true;
+
+        var current = VirtualDesktopHelper.GetCurrentDesktopId();
+        return current == null || Settings.EnabledVirtualDesktopIds.Contains(current.Value);
+    }
+
+    public void UpdateSettings(AppSettings updated)
+    {
+        bool wasActive = _engineActive;
+        Settings = updated;
+        _settingsService.Save(Settings);
+
+        if (wasActive && !Settings.Enabled)
+        {
+            _engineActive = false;
+            _hoverController.Stop();
+            RestoreAllWindows();
+        }
+        else if (!wasActive && Settings.Enabled)
+        {
+            _engineActive = true;
+            ScanEligibleWindows();
+            _hoverController.Start();
+            RelayoutAllMonitors();
+        }
+        else if (Settings.Enabled)
+        {
+            RestoreDisabledMonitorWindows();
+            ScanEligibleWindows();
+            RelayoutAllMonitors();
+        }
+
+        StateChanged?.Invoke();
+    }
+
+    public void SetEnabled(bool enabled)
+    {
+        if (_engineActive == enabled && Settings.Enabled == enabled) return;
+        Settings.Enabled = enabled;
+        _settingsService.Save(Settings);
+
+        if (enabled)
+        {
+            _engineActive = true;
+            ScanEligibleWindows();
+            _hoverController.Start();
+            RelayoutAllMonitors();
+        }
+        else
+        {
+            _engineActive = false;
+            _hoverController.Stop();
+            RestoreAllWindows();
+        }
+
+        StateChanged?.Invoke();
+    }
+
+    public void ResetToDefaults()
+    {
+        if (_engineActive)
+        {
+            _hoverController.Stop();
+            _engineActive = false;
+            RestoreAllWindows();
+        }
+
+        foreach (var win in _windows.Values)
+        {
+            win.PinnedSide = null;
+            win.CustomOrder = 0;
+        }
+
+        Settings = new AppSettings();
+        _settingsService.Save(Settings);
+        ScanEligibleWindows();
+
+        if (Settings.Enabled)
+        {
+            _engineActive = true;
+            _hoverController.Start();
+            RelayoutAllMonitors();
+        }
+
+        StateChanged?.Invoke();
+    }
+
+    public IReadOnlyList<ManagedWindow> GetManagedWindows() =>
+        _windows.Values
+            .OrderBy(w => w.CustomOrder)
+            .ThenByDescending(w => w.LastActiveUtc)
+            .ToList();
+
+    public bool IsWindowActive(ManagedWindow win) =>
+        _activePerMonitor.TryGetValue(win.MonitorHandle, out var activeHwnd) && activeHwnd == win.Hwnd;
+
+    public void MoveWindowOrder(IntPtr hwnd, int delta)
+    {
+        var list = GetManagedWindows().ToList();
+        int idx = list.FindIndex(w => w.Hwnd == hwnd);
+        if (idx < 0) return;
+
+        int newIdx = Math.Clamp(idx + delta, 0, list.Count - 1);
+        if (newIdx == idx) return;
+
+        var item = list[idx];
+        list.RemoveAt(idx);
+        list.Insert(newIdx, item);
+
+        for (int i = 0; i < list.Count; i++)
+        {
+            list[i].CustomOrder = i;
+        }
+
+        if (Settings.Enabled)
+            RelayoutAllMonitors();
+        StateChanged?.Invoke();
+    }
+
+    public void ScanEligibleWindows()
+    {
+        var monitors = MonitorService.GetAllMonitors();
+        var discovered = new List<IntPtr>();
+
+        NativeMethods.EnumWindows((hwnd, _) =>
+        {
+            discovered.Add(hwnd);
+            return true;
+        }, IntPtr.Zero);
+
+        foreach (var dead in _windows.Keys.Where(h => !NativeMethods.IsWindow(h)).ToList())
+        {
+            _windows.Remove(dead);
+        }
+
+        foreach (var hwnd in discovered)
+        {
+            if (_windows.ContainsKey(hwnd)) continue;
+            TryTrackWindow(hwnd, monitors, respectMaxLimit: true);
+        }
+
+        var fg = NativeMethods.GetForegroundWindow();
+        if (_windows.TryGetValue(fg, out var fgWin))
+        {
+            fgWin.LastActiveUtc = DateTime.UtcNow;
+            _activePerMonitor[fgWin.MonitorHandle] = fgWin.Hwnd;
+        }
+
+        StateChanged?.Invoke();
+    }
+
+    public void ActivateWindow(IntPtr hwnd)
+    {
+        if (!_windows.TryGetValue(hwnd, out var target)) return;
+        if (!IsCurrentVirtualDesktopEnabled() || !VirtualDesktopHelper.IsOnCurrentVirtualDesktop(hwnd))
+            return;
+
+        if (!NativeMethods.IsWindow(hwnd))
+        {
+            _windows.Remove(hwnd);
+            RelayoutAllMonitors();
+            StateChanged?.Invoke();
+            return;
+        }
+
+        _suppressForegroundUntilUtc = DateTime.UtcNow.AddMilliseconds(300);
+        WindowHelper.ForceForegroundWindow(hwnd);
+
+        PromoteWindow(target);
+    }
+
+    public void SetWindowSide(IntPtr hwnd, EdgeSide? side)
+    {
+        if (!_windows.TryGetValue(hwnd, out var win)) return;
+        win.PinnedSide = side;
+        if (Settings.Enabled && VirtualDesktopHelper.IsOnCurrentVirtualDesktop(hwnd))
+            RelayoutAllMonitors();
+        StateChanged?.Invoke();
+    }
+
+    public void SetMainWindowForDesktop(IntPtr hwnd)
+    {
+        if (!_windows.TryGetValue(hwnd, out var win)) return;
+        win.PinnedSide = null;
+        win.LastActiveUtc = DateTime.UtcNow;
+        _activePerMonitor[win.MonitorHandle] = win.Hwnd;
+
+        if (Settings.Enabled && VirtualDesktopHelper.IsOnCurrentVirtualDesktop(hwnd))
+        {
+            ActivateWindow(hwnd);
+        }
+        else
+        {
+            StateChanged?.Invoke();
+        }
+    }
+
+    public IReadOnlyList<WindowLayoutPlan> GetPreviewLayout(MonitorBounds monitor, Guid? virtualDesktopId)
+    {
+        var onDesktop = _windows.Values
+            .Where(w => w.MonitorHandle == monitor.Handle && w.IsManaged && !w.IsMinimized && NativeMethods.IsWindow(w.Hwnd))
+            .Where(w => virtualDesktopId == null || w.VirtualDesktopId == virtualDesktopId)
+            .ToList();
+
+        if (onDesktop.Count == 0)
+            return Array.Empty<WindowLayoutPlan>();
+
+        ManagedWindow? active = null;
+        if (_activePerMonitor.TryGetValue(monitor.Handle, out var activeHwnd))
+        {
+            active = onDesktop.FirstOrDefault(w => w.Hwnd == activeHwnd);
+        }
+        active ??= onDesktop.OrderByDescending(w => w.LastActiveUtc).First();
+
+        return _layoutEngine.ComputeLayout(monitor, onDesktop, active, null, Settings);
+    }
+
+    public void RemoveWindow(IntPtr hwnd)
+    {
+        if (!_windows.TryGetValue(hwnd, out var win)) return;
+        RestoreSingleWindow(win);
+        win.IsManaged = false;
+        _windows.Remove(hwnd);
+        if (Settings.Enabled)
+            RelayoutAllMonitors();
+        StateChanged?.Invoke();
+    }
+
+    public void ExcludeProcess(string processName)
+    {
+        if (string.IsNullOrWhiteSpace(processName)) return;
+        if (!Settings.ExcludedProcesses.Any(p => string.Equals(p, processName, StringComparison.OrdinalIgnoreCase)))
+        {
+            Settings.ExcludedProcesses.Add(processName);
+            _settingsService.Save(Settings);
+        }
+
+        var toRemove = _windows.Values
+            .Where(w => string.Equals(w.ProcessName, processName, StringComparison.OrdinalIgnoreCase))
+            .Select(w => w.Hwnd)
+            .ToList();
+
+        foreach (var hwnd in toRemove)
+        {
+            if (_windows.TryGetValue(hwnd, out var w))
+            {
+                RestoreSingleWindow(w);
+                _windows.Remove(hwnd);
+            }
+        }
+
+        if (Settings.Enabled)
+            RelayoutAllMonitors();
+        StateChanged?.Invoke();
+    }
+
+    public void RemoveExclusion(string processName)
+    {
+        Settings.ExcludedProcesses.RemoveAll(p => string.Equals(p, processName, StringComparison.OrdinalIgnoreCase));
+        _settingsService.Save(Settings);
+        ScanEligibleWindows();
+        if (Settings.Enabled)
+            RelayoutAllMonitors();
+        StateChanged?.Invoke();
+    }
+
+    public void RestoreAllWindows()
+    {
+        // Restore least-recent first so the most-recent active window ends up on top
+        foreach (var win in _windows.Values.OrderBy(w => w.LastActiveUtc))
+        {
+            RestoreSingleWindow(win);
+        }
+    }
+
+    private void RestoreDisabledMonitorWindows()
+    {
+        var monitors = MonitorService.GetAllMonitors();
+        var enabledHandles = monitors.Where(IsMonitorEnabled).Select(m => m.Handle).ToHashSet();
+
+        foreach (var kvp in _windows.ToList())
+        {
+            if (!enabledHandles.Contains(kvp.Value.MonitorHandle))
+            {
+                RestoreSingleWindow(kvp.Value);
+                _windows.Remove(kvp.Key);
+            }
+        }
+    }
+
+    private static void RestoreSingleWindow(ManagedWindow win)
+    {
+        if (!NativeMethods.IsWindow(win.Hwnd)) return;
+
+        if (win.HasRegionClip)
+        {
+            WindowHelper.ClearRegionClip(win.Hwnd);
+            win.HasRegionClip = false;
+        }
+
+        if (win.IsMinimized) return;
+
+        var insets = WindowHelper.GetDwmInsets(win.Hwnd);
+        var raw = WindowHelper.VisualToRawRect(win.OriginalRect, insets);
+        NativeMethods.SetWindowPos(
+            win.Hwnd,
+            IntPtr.Zero,
+            raw.Left,
+            raw.Top,
+            Math.Max(100, raw.Width),
+            Math.Max(100, raw.Height),
+            NativeMethods.SWP_NOZORDER | NativeMethods.SWP_NOACTIVATE);
+
+        if (win.WasMaximized)
+        {
+            NativeMethods.ShowWindow(win.Hwnd, NativeMethods.SW_MAXIMIZE);
+        }
+    }
+
+    private void OnForegroundChanged(IntPtr hwnd)
+    {
+        if (!Settings.Enabled || DateTime.UtcNow < _suppressForegroundUntilUtc) return;
+
+        var currentDesktop = VirtualDesktopHelper.GetCurrentDesktopId();
+        if (currentDesktop != _lastDesktopId)
+        {
+            _lastDesktopId = currentDesktop;
+            foreach (var w in _windows.Values)
+            {
+                w.ExposedStripRect = default;
+            }
+
+            if (!IsCurrentVirtualDesktopEnabled())
+            {
+                StateChanged?.Invoke();
+                return;
+            }
+
+            ScanEligibleWindows();
+        }
+
+        if (!IsCurrentVirtualDesktopEnabled()) return;
+
+        if (!_windows.TryGetValue(hwnd, out var win))
+        {
+            if (Settings.AutoManageNewWindows)
+            {
+                var monitors = MonitorService.GetAllMonitors();
+                if (TryTrackWindow(hwnd, monitors, respectMaxLimit: true))
+                {
+                    win = _windows[hwnd];
+                }
+            }
+        }
+
+        if (win == null) return;
+
+        if (_activePerMonitor.TryGetValue(win.MonitorHandle, out var currentActive))
+        {
+            if (currentActive == hwnd) return;
+            if (!Settings.IsClickEnabled) return;
+        }
+
+        PromoteWindow(win);
+    }
+
+    private void PromoteWindow(ManagedWindow target)
+    {
+        if (!IsCurrentVirtualDesktopEnabled())
+            return;
+
+        if (Settings.CurrentVirtualDesktopOnly && !VirtualDesktopHelper.IsOnCurrentVirtualDesktop(target.Hwnd))
+            return;
+
+        var monitors = MonitorService.GetAllMonitors();
+        var mon = MonitorService.GetMonitorForWindow(target.Hwnd, monitors);
+        if (mon == null || !IsMonitorEnabled(mon)) return;
+
+        if (WindowHelper.IsD3DFullscreenActive() || WindowHelper.IsFullscreenOnMonitor(target.Hwnd, mon))
+            return;
+
+        EdgeSide? incomingSide = target.AssignedSide;
+        target.MonitorHandle = mon.Handle;
+        target.IsMinimized = NativeMethods.IsIconic(target.Hwnd);
+        target.LastActiveUtc = DateTime.UtcNow;
+        _activePerMonitor[mon.Handle] = target.Hwnd;
+
+        RelayoutMonitor(mon, target, incomingSide);
+        StateChanged?.Invoke();
+    }
+
+    private void OnWindowShown(IntPtr hwnd)
+    {
+        if (!Settings.Enabled || !Settings.AutoManageNewWindows) return;
+        if (_windows.ContainsKey(hwnd)) return;
+
+        var monitors = MonitorService.GetAllMonitors();
+        if (TryTrackWindow(hwnd, monitors, respectMaxLimit: true))
+        {
+            // Promote if it is already the foreground window; otherwise let OnForegroundChanged promote it
+            // so newly opened apps aren't pushed into an edge strip before receiving focus.
+            if (NativeMethods.GetForegroundWindow() == hwnd && _windows.TryGetValue(hwnd, out var win))
+            {
+                PromoteWindow(win);
+            }
+            StateChanged?.Invoke();
+        }
+    }
+
+    private void OnWindowClosedOrHidden(IntPtr hwnd)
+    {
+        if (!_windows.ContainsKey(hwnd)) return;
+        if (NativeMethods.IsWindow(hwnd) && NativeMethods.IsWindowVisible(hwnd)) return;
+
+        _windows.Remove(hwnd);
+        if (Settings.Enabled)
+            RelayoutAllMonitors();
+        StateChanged?.Invoke();
+    }
+
+    private void OnWindowMinimized(IntPtr hwnd, bool minimized)
+    {
+        if (!_windows.TryGetValue(hwnd, out var win)) return;
+        win.IsMinimized = minimized;
+        if (!minimized)
+        {
+            win.LastActiveUtc = DateTime.UtcNow;
+            _activePerMonitor[win.MonitorHandle] = win.Hwnd;
+        }
+
+        if (Settings.Enabled)
+            RelayoutAllMonitors();
+        StateChanged?.Invoke();
+    }
+
+    private void OnWindowMoveSizeEnded(IntPtr hwnd)
+    {
+        if (!Settings.Enabled || _animator.IsAnimating) return;
+        if (!_windows.TryGetValue(hwnd, out var win)) return;
+
+        var monitors = MonitorService.GetAllMonitors();
+        var mon = MonitorService.GetMonitorForWindow(hwnd, monitors);
+        if (mon != null)
+        {
+            if (!IsMonitorEnabled(mon))
+            {
+                RemoveWindow(hwnd);
+                return;
+            }
+
+            win.MonitorHandle = mon.Handle;
+            if (_activePerMonitor.TryGetValue(mon.Handle, out var activeHwnd) && activeHwnd == hwnd)
+            {
+                RelayoutMonitor(mon, win, null);
+            }
+        }
+    }
+
+    private void OnWindowTitleChanged(IntPtr hwnd)
+    {
+        if (_windows.TryGetValue(hwnd, out var win))
+        {
+            string title = WindowHelper.GetWindowTitle(hwnd);
+            if (!string.IsNullOrWhiteSpace(title) && title != win.Title)
+            {
+                win.Title = title;
+                StateChanged?.Invoke();
+            }
+        }
+    }
+
+    private bool TryTrackWindow(IntPtr hwnd, IReadOnlyList<MonitorBounds> monitors, bool respectMaxLimit)
+    {
+        if (!WindowHelper.IsEligibleWindow(hwnd, _currentPid, Settings.ExcludedProcesses, out string proc, out string title))
+            return false;
+
+        var desktops = VirtualDesktopHelper.GetVirtualDesktops();
+        Guid? desktopId = VirtualDesktopHelper.GetWindowDesktopId(hwnd);
+        string desktopName = desktops.FirstOrDefault(d => d.Id == desktopId)?.Name ?? "Desktop 1";
+
+        if (respectMaxLimit)
+        {
+            int countOnDesktop = _windows.Values.Count(w => w.VirtualDesktopId == desktopId);
+            if (countOnDesktop >= Settings.MaxManagedWindows)
+                return false;
+        }
+
+        var mon = MonitorService.GetMonitorForWindow(hwnd, monitors);
+        if (mon == null || !IsMonitorEnabled(mon)) return false;
+
+        if (WindowHelper.IsFullscreenOnMonitor(hwnd, mon))
+            return false;
+
+        var visualRect = WindowHelper.GetVisualRect(hwnd);
+        bool wasMax = NativeMethods.IsZoomed(hwnd);
+
+        var managed = new ManagedWindow(hwnd, proc, title, mon.Handle, visualRect, wasMax)
+        {
+            IsMinimized = NativeMethods.IsIconic(hwnd),
+            VirtualDesktopId = desktopId,
+            VirtualDesktopName = desktopName
+        };
+
+        _windows[hwnd] = managed;
+        return true;
+    }
+
+    private void RelayoutAllMonitors()
+    {
+        if (!Settings.Enabled || !IsCurrentVirtualDesktopEnabled() || WindowHelper.IsD3DFullscreenActive()) return;
+
+        var monitors = MonitorService.GetAllMonitors();
+        var allPlans = new List<WindowLayoutPlan>();
+
+        foreach (var mon in monitors)
+        {
+            if (!IsMonitorEnabled(mon)) continue;
+
+            var onMon = _windows.Values
+                .Where(w => w.MonitorHandle == mon.Handle && w.IsManaged && !w.IsMinimized && NativeMethods.IsWindow(w.Hwnd))
+                .Where(w => !Settings.CurrentVirtualDesktopOnly || VirtualDesktopHelper.IsOnCurrentVirtualDesktop(w.Hwnd))
+                .ToList();
+
+            if (onMon.Count == 0) continue;
+
+            ManagedWindow? active = null;
+            if (_activePerMonitor.TryGetValue(mon.Handle, out var activeHwnd))
+            {
+                active = onMon.FirstOrDefault(w => w.Hwnd == activeHwnd);
+            }
+            active ??= onMon.OrderByDescending(w => w.LastActiveUtc).First();
+
+            if (WindowHelper.IsFullscreenOnMonitor(active.Hwnd, mon))
+                continue;
+
+            var plans = _layoutEngine.ComputeLayout(mon, onMon, active, null, Settings);
+            allPlans.AddRange(plans);
+        }
+
+        _animator.AnimateTo(allPlans, Settings);
+    }
+
+    private void RelayoutMonitor(MonitorBounds mon, ManagedWindow active, EdgeSide? incomingSide)
+    {
+        if (!Settings.Enabled || !IsMonitorEnabled(mon)) return;
+
+        var onMon = _windows.Values
+            .Where(w => w.MonitorHandle == mon.Handle && w.IsManaged && !w.IsMinimized && NativeMethods.IsWindow(w.Hwnd))
+            .Where(w => !Settings.CurrentVirtualDesktopOnly || VirtualDesktopHelper.IsOnCurrentVirtualDesktop(w.Hwnd))
+            .ToList();
+
+        var plans = _layoutEngine.ComputeLayout(mon, onMon, active, incomingSide, Settings);
+        _animator.AnimateTo(plans, Settings);
+    }
+
+    private void RunOnUi(Action action)
+    {
+        if (_dispatcher.CheckAccess())
+            action();
+        else
+            _dispatcher.BeginInvoke(action);
+    }
+
+    public void Dispose()
+    {
+        _hoverController.Dispose();
+        _winEvents.Dispose();
+        _animator.Dispose();
+    }
+}
