@@ -107,7 +107,7 @@ internal static class WindowHelper
             return false;
 
         NativeMethods.GetWindowThreadProcessId(hwnd, out uint pid);
-        if (pid == 0)
+        if (pid == 0 || pid == currentProcessId)
             return false;
 
         string procName = GetEffectiveProcessName(hwnd, pid, className);
