@@ -774,7 +774,8 @@ public partial class MainWindow : Window
 
     private void OnSetAndActivateClick(object sender, RoutedEventArgs e)
     {
-        _manager.SetEnabled(true);
+        ApplySettings();
+        _manager.ActivateAndRelayout();
     }
 
     private void OnResetDefaultsClick(object sender, RoutedEventArgs e)

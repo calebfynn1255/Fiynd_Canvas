@@ -31,6 +31,23 @@ internal static class WindowHelper
         "EdgeUiInputWndClass"
     };
 
+    private static readonly HashSet<string> SmallWindowUtilities = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "SnippingTool",
+        "CalculatorApp",
+        "Calculator",
+        "StickyNotes",
+        "Microsoft.Notes",
+        "Time",
+        "Charmap",
+        "Magnify",
+        "osk",
+        "SoundRecorder",
+        "VoiceRecorder",
+        "QuickAssist",
+        "PowerToys.ColorPickerUI"
+    };
+
     public static bool IsEligibleWindow(IntPtr hwnd, uint currentProcessId, IReadOnlyCollection<string> excludedProcesses, out string processName, out string title)
     {
         processName = string.Empty;
@@ -63,13 +80,14 @@ internal static class WindowHelper
         if ((exStyle & NativeMethods.WS_EX_NOACTIVATE) != 0)
             return false;
 
-        // Must be resizable (skip small fixed-size utilities/dialogs) and have a caption or be an app window
-        if ((style & NativeMethods.WS_THICKFRAME) == 0)
+        // Must be resizable or maximizable (skip small fixed-size utilities/dialogs) and have a caption, window controls, or app-window flag
+        if ((style & (NativeMethods.WS_THICKFRAME | NativeMethods.WS_MAXIMIZEBOX)) == 0)
             return false;
 
         bool hasCaption = (style & NativeMethods.WS_CAPTION) == NativeMethods.WS_CAPTION;
         bool isAppWindow = (exStyle & NativeMethods.WS_EX_APPWINDOW) != 0;
-        if (!hasCaption && !isAppWindow)
+        bool hasWindowControls = (style & (NativeMethods.WS_MINIMIZEBOX | NativeMethods.WS_MAXIMIZEBOX | NativeMethods.WS_SYSMENU)) != 0;
+        if (!hasCaption && !isAppWindow && !hasWindowControls)
             return false;
 
         // Owned popup dialogs (unless explicitly WS_EX_APPWINDOW) are skipped
@@ -89,15 +107,20 @@ internal static class WindowHelper
             return false;
 
         NativeMethods.GetWindowThreadProcessId(hwnd, out uint pid);
-        if (pid == 0 || pid == currentProcessId)
+        if (pid == 0)
             return false;
 
-        string procName = GetProcessNameSafe(pid);
-        if (string.IsNullOrEmpty(procName))
+        string procName = GetEffectiveProcessName(hwnd, pid, className);
+        if (string.IsNullOrEmpty(procName) ||
+            string.Equals(procName, "ApplicationFrameHost", StringComparison.OrdinalIgnoreCase))
             return false;
 
         if (excludedProcesses.Any(e => string.Equals(e, procName, StringComparison.OrdinalIgnoreCase)))
-            return false;
+        {
+            // Small-window utilities stay in their default floating windows until maximized.
+            if (!SmallWindowUtilities.Contains(procName) || !NativeMethods.IsZoomed(hwnd))
+                return false;
+        }
 
         processName = procName;
         return true;
@@ -117,6 +140,37 @@ internal static class WindowHelper
         var sb = new StringBuilder(256);
         NativeMethods.GetClassName(hwnd, sb, sb.Capacity);
         return sb.ToString();
+    }
+
+    private static string GetEffectiveProcessName(IntPtr hwnd, uint pid, string className)
+    {
+        string procName = GetProcessNameSafe(pid);
+        if (!string.Equals(procName, "ApplicationFrameHost", StringComparison.OrdinalIgnoreCase) &&
+            !string.Equals(className, "ApplicationFrameWindow", StringComparison.OrdinalIgnoreCase))
+        {
+            return procName;
+        }
+
+        uint childPid = 0;
+        NativeMethods.EnumChildWindows(hwnd, (child, _) =>
+        {
+            NativeMethods.GetWindowThreadProcessId(child, out uint cPid);
+            if (cPid != 0 && cPid != pid)
+            {
+                childPid = cPid;
+                return false;
+            }
+            return true;
+        }, IntPtr.Zero);
+
+        if (childPid != 0)
+        {
+            string childName = GetProcessNameSafe(childPid);
+            if (!string.IsNullOrEmpty(childName))
+                return childName;
+        }
+
+        return procName;
     }
 
     public static string GetProcessNameSafe(uint pid)
@@ -178,6 +232,11 @@ internal static class WindowHelper
         if (!coversMonitor)
             return false;
 
+        long style = NativeMethods.GetWindowLongPtr(hwnd, NativeMethods.GWL_STYLE).ToInt64();
+        bool borderless = (style & NativeMethods.WS_CAPTION) == 0;
+        if (borderless)
+            return true;
+
         if (NativeMethods.IsZoomed(hwnd))
         {
             // Normal maximized windows stop at WorkArea; fullscreen windows cover the taskbar too.
@@ -185,10 +244,7 @@ internal static class WindowHelper
                    monitor.MonitorRect.Width > monitor.WorkArea.Width + 4;
         }
 
-        long style = NativeMethods.GetWindowLongPtr(hwnd, NativeMethods.GWL_STYLE).ToInt64();
-        bool borderless = (style & NativeMethods.WS_CAPTION) == 0;
-        return borderless ||
-               monitor.MonitorRect.Height > monitor.WorkArea.Height + 4 ||
+        return monitor.MonitorRect.Height > monitor.WorkArea.Height + 4 ||
                monitor.MonitorRect.Width > monitor.WorkArea.Width + 4;
     }
 

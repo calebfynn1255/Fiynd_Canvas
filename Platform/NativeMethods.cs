@@ -75,7 +75,10 @@ internal static class NativeMethods
     public const int GWL_EXSTYLE = -20;
 
     public const long WS_CAPTION = 0x00C00000L;
+    public const long WS_SYSMENU = 0x00080000L;
     public const long WS_THICKFRAME = 0x00040000L;
+    public const long WS_MINIMIZEBOX = 0x00020000L;
+    public const long WS_MAXIMIZEBOX = 0x00010000L;
     public const long WS_MINIMIZE = 0x20000000L;
     public const long WS_MAXIMIZE = 0x01000000L;
     public const long WS_VISIBLE = 0x10000000L;
@@ -150,6 +153,9 @@ internal static class NativeMethods
     // User32
     [DllImport("user32.dll")]
     public static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);
+
+    [DllImport("user32.dll")]
+    public static extern bool EnumChildWindows(IntPtr hWndParent, EnumWindowsProc lpEnumFunc, IntPtr lParam);
 
     [DllImport("user32.dll")]
     public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);

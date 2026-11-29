@@ -2,7 +2,7 @@
 
 > *One application gets the stage; others wait at the edges, ready to take over.*
 
-Fiynd Canvas is a Windows desktop window manager built with WPF, WinForms tray integration, and Win32/DWM APIs on **.NET 10** (`net10.0-windows`, `PerMonitorV2` DPI-aware). It keeps your active application front and center on the stage while tucking other open windows into slim, accessible strips along the left and right edges of the screen—allowing instant switching by clicking or hovering, with smooth, zero-reflow horizontal slide animations.
+**Fiynd Canvas** is a Windows desktop window manager built with WPF, WinForms tray integration, and Win32/DWM APIs on **.NET 10** (`net10.0-windows`, `PerMonitorV2` DPI-aware). It keeps your active application front and center on the stage while tucking other open windows into slim, frosted-glass edge strips along the left and right sides of the screen—allowing instant switching by clicking or hovering, with smooth, zero-reflow horizontal slide animations.
 
 ---
 
@@ -24,38 +24,45 @@ Fiynd Canvas is a Windows desktop window manager built with WPF, WinForms tray i
    - When only **one** eligible window is on a monitor, it receives the full monitor work area (minus `VerticalPaddingPx`).
    - When **two or more** windows are present, the active window occupies the center stage (`ActiveWidthPercent`, clamped `50%–95%`, default `90%`). The remaining width (`SecondaryVisibilityPercent`, clamped `5%–50%`, default `10%`, minimum `48 px` strip budget) is divided into exposed strips along the left and/or right edges, separated from the stage by `WindowGapPx`.
    - Inactive windows are kept at the **exact same width as the active stage** and positioned partially off-screen so that switching focus is a pure horizontal slide with zero layout reflow or flicker.
-   - On multi-monitor setups (`HasLeftNeighbor` / `HasRightNeighbor`), Win32 region clipping (`SetWindowRgn`) is applied to off-screen portions of edge-strip windows so they never bleed onto adjacent monitors.
+   - Edge-strip windows receive a Win32 region clip (`SetWindowRgn`) to their exposed strip bounds and atomic Z-order placement (`BeginDeferWindowPos` / `DeferWindowPos` / `EndDeferWindowPos`) so they never bleed behind or across neighboring monitors.
 
-2. **DWM-Accurate Bounds (`WindowHelper`)**
-   - Windows 10/11 windows have invisible resize borders and drop-shadow insets. Fiynd Canvas queries `DWMWA_EXTENDED_FRAME_BOUNDS` to compute exact visual insets (`GetDwmInsets`) and maps visual target rectangles back to raw Win32 coordinates (`VisualToRawRect`).
+2. **Frosted Glass Strip Overlays (`StripOverlayManager`)**
+   - Renders lightweight, non-activating (`WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW`) topmost glass overlays over each exposed edge strip, displaying the window's application icon (with a two-letter monogram fallback) and dark-themed tooltip.
+   - Automatically hides during slide animations, when an unmanaged/system overlay takes focus, or when a fullscreen/borderless-fullscreen app is active on that monitor.
 
-3. **Frame-Synced Animations (`TransitionAnimator`)**
+3. **DWM-Accurate Bounds (`WindowHelper`)**
+   - Queries `DWMWA_EXTENDED_FRAME_BOUNDS` to compute exact visual insets (`GetDwmInsets`) and maps visual target rectangles back to raw Win32 coordinates (`VisualToRawRect`), eliminating invisible Windows 10/11 border gaps.
+
+4. **Frame-Synced Animations (`TransitionAnimator`)**
    - Hooks WPF's `CompositionTarget.Rendering` to interpolate window positions on every display refresh frame using `CubicOut`, `QuintOut`, `EaseInOut`, or `Linear` easing (`0–1000 ms`, instant when `<= 16 ms`).
-   - Applies target size only on the first/final frame and uses `SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS` on intermediate frames to avoid resize jitter.
-   - Automatically restores (`SW_RESTORE`) maximized windows before tiling and enforces a `450 ms` post-animation cooldown.
+   - Applies target size only on the first/final frame, uses `SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS` on intermediate frames to prevent resize jitter, and automatically restores (`SW_RESTORE`) maximized windows before tiling.
 
-4. **Hover Switching with Anti-Cascade Lock (`HoverSwitchController`)**
-   - Polls cursor coordinates every `25 ms` on `DispatcherPriority.Input`.
-   - When the cursor rests inside an inactive window's exposed edge strip for at least `HoverDelayMs` (minimum `100 ms`, default `300 ms`), Fiynd Canvas activates that window.
-   - After a hover switch, an **anti-cascade lock** requires the cursor to enter the active center stage before another hover switch can arm, preventing accidental rapid-fire switching.
+5. **Hover Switching with Anti-Cascade Lock (`HoverSwitchController`)**
+   - Polls cursor coordinates every `25 ms` on `DispatcherPriority.Input` and checks foreground fullscreen state every ~250 ms.
+   - When the cursor rests inside an inactive window's exposed edge strip for at least `HoverDelayMs` (minimum `100 ms`, default `200 ms`), Fiynd Canvas activates that window.
+   - After a hover switch, an **anti-cascade lock** requires the cursor to enter the active center stage before another hover switch can arm.
 
-5. **Window Eligibility Filtering (`WindowHelper.IsEligibleWindow`)**
-   - Manages only visible, top-level root (`GA_ROOT`), resizable (`WS_THICKFRAME`) windows with a caption or `WS_EX_APPWINDOW`, minimum size `120×100 px`, excluding child/tool/no-activate windows, owned popups, shell classes (`Progman`, `WorkerW`, `Shell_TrayWnd`, `MultitaskingViewFrame`, etc.), and processes in `ExcludedProcesses`.
-   - Properly recognizes windows cloaked on other Windows Virtual Desktops (`DWM_CLOAKED_SHELL`) without mistaking them for hidden background UWP windows.
+6. **Smart Window Eligibility & Automatic Rescanning (`WindowHelper` & `OpenCanvasManager`)**
+   - Recognizes both standard-chrome windows (`WS_THICKFRAME` / `WS_CAPTION`) and modern custom-chrome/borderless app windows (`WS_MAXIMIZEBOX`, `WS_MINIMIZEBOX`, `WS_SYSMENU`), including Fiynd Canvas itself.
+   - Resolves UWP / Store child processes hosted inside `ApplicationFrameHost` (`ApplicationFrameWindow`), waiting until the child process attaches so excluded UWP apps (such as Calculator) are never prematurely tiled.
+   - Keeps small-window utilities (`SnippingTool`, `CalculatorApp`, `StickyNotes`, etc.) floating in their default windows until the user maximizes them.
+   - Excludes fullscreen and borderless-fullscreen apps/games and automatically resumes tiling and strip overlays when they close.
+   - Runs a lightweight background rescan every `1.5 s` (`DispatcherPriority.Background`) when active to pick up newly opened windows, sync minimized/monitor changes, and prune closed windows without manual rescanning.
 
 ---
 
 ## Features
 
-- **Stage & Edge-Strip Tiling**: Configurable stage width (`50%–95%`), secondary strip visibility (`5%–50%`), gap (`0–32 px`), vertical padding (`0–40 px`), and max managed windows per monitor.
+- **Stage & Edge-Strip Tiling**: Configurable stage width (`50%–95%`), secondary strip visibility (`5%–50%`), gap (`0–32 px`), vertical padding (`0–40 px`), and max managed windows per monitor and virtual desktop.
 - **Positioning Strategies**:
-  - `AlternatingLeftRight`: 2-window setups alternate Left ↔ Center ↔ Right; 3+ windows preserve other strips' sides while filling the vacated side.
+  - `AlternatingLeftRight` *(default)*: Balances left and right edge counts (up to `ceil(N/2)` per side), preserves existing strip sides, and moves the outgoing active window into the vacated side.
   - `KeepSide`: Keeps each window on its previous or pinned side.
   - `RightOnly` / `LeftOnly`: Places all secondary strips on a single edge.
-- **Desktop Preview & Window Arrangement**: Interactive per-display / per-virtual-desktop preview in Settings allowing you to set any window to `Main` (center stage), `L` (pin left), `Auto`, or `R` (pin right).
+- **Interactive Desktop Preview & Drag-and-Drop**: Per-display / per-virtual-desktop preview showing live window tiles with application icons (or monogram fallbacks). Drag and drop tiles—or reorder rows in the managed list—to pin windows to **Left**, **Center (Main)**, **Right**, or **Auto**.
+- **Immediate "Set & Activate" Snap**: Clicking **Set & Activate** applies settings, rescans, and immediately snaps all non-minimized eligible windows into the layout.
 - **Multi-Monitor & Virtual Desktop Filtering**: Enable or disable management per physical monitor and per Windows Virtual Desktop, plus a `CurrentVirtualDesktopOnly` toggle.
-- **System Tray & Clean Restoration**: Tray icon indicates active vs. paused state (with a paused badge overlay), supports **Rescan Windows**, **Enable/Pause**, **Settings**, and **Exit & Restore Windows** (which clears region clips and restores all managed windows to their pre-canvas bounds).
-- **Single-Instance & Auto-Start**: Uses `WindowsOpenCanvas_SingleInstance_Mutex` to prevent duplicate instances and supports `HKCU\SOFTWARE\Microsoft\Windows\CurrentVersion\Run` startup with `--minimized`.
+- **Administrator Elevation**: Requests `requireAdministrator` in `app.manifest` so elevated applications can also be managed cleanly.
+- **System Tray & Clean Restoration**: Tray icon indicates active vs. paused state (with a paused badge overlay), supports **Enable/Pause**, **Rescan Windows**, **Settings**, and **Exit & Restore Windows**.
 
 ---
 
@@ -63,7 +70,7 @@ Fiynd Canvas is a Windows desktop window manager built with WPF, WinForms tray i
 
 - **OS**: Windows 10 or Windows 11 (x64)
 - **SDK**: [.NET 10 SDK](https://dotnet.microsoft.com/download) (`net10.0-windows`)
-- **Installer (optional)**: [Inno Setup 6](https://jrsoftware.org/isinfo.php) to compile `installer/FiyndCanvasSetup.iss`
+- **Installer (optional)**: [Inno Setup 7](https://jrsoftware.org/isinfo.php) to compile `installer/FiyndCanvasSetup.iss`
 
 ---
 
@@ -72,8 +79,8 @@ Fiynd Canvas is a Windows desktop window manager built with WPF, WinForms tray i
 From the repository root (`fiynd_canvas`):
 
 ```powershell
-# Restore & build
-dotnet build WindowsOpenCanvas.csproj
+# Build Release
+dotnet build WindowsOpenCanvas.csproj -c Release
 
 # Run interactively (opens Settings window + system tray icon)
 dotnet run --project WindowsOpenCanvas.csproj
@@ -85,18 +92,21 @@ dotnet run --project WindowsOpenCanvas.csproj -- --minimized
 ### Publishing
 
 ```powershell
-dotnet publish WindowsOpenCanvas.csproj -c Release -o publish
+dotnet publish WindowsOpenCanvas.csproj -c Release -o publish --no-build
 ```
 
-The output assembly is `FiyndCanvas.exe` (`<AssemblyName>FiyndCanvas</AssemblyName>` in `WindowsOpenCanvas.csproj`).
+The output executable is `FiyndCanvas.exe` (`<AssemblyName>FiyndCanvas</AssemblyName>` in `WindowsOpenCanvas.csproj`).
 
 ---
 
 ## Building the Installer
 
-1. Publish a Release build to `publish/` using the command above.
-2. Compile `installer/FiyndCanvasSetup.iss` with Inno Setup 6 (GUI or `iscc installer\FiyndCanvasSetup.iss`).
-3. The installer is generated at `dist/FiyndCanvasSetup.exe` (`PrivilegesRequired=lowest`, per-user install to `{autopf}\Fiynd Canvas`, LZMA2 compression, optional Desktop shortcut and Windows startup task).
+1. Build and publish a Release build to `publish/` using the commands above.
+2. Compile `installer/FiyndCanvasSetup.iss` with Inno Setup 7:
+   ```powershell
+   & "C:\Program Files\Inno Setup 7\ISCC.exe" "installer\FiyndCanvasSetup.iss"
+   ```
+3. The installer is generated at `dist/FiyndCanvasSetup.exe` (`PrivilegesRequired=lowest`, installs to `{autopf}\Fiynd Canvas`, LZMA2 compression, optional Desktop shortcut and Windows startup task).
 
 ---
 
@@ -116,22 +126,24 @@ If the file is missing or corrupt, Fiynd Canvas automatically regenerates defaul
 | `ActiveWidthPercent` | `double` | `90.0` | Stage window width percentage (`50–95`) |
 | `SecondaryVisibilityPercent` | `double` | `10.0` | Width percentage reserved for edge strips (`5–50`) |
 | `ActivationMode` | `SwitchMode` | `HoverAndClick` | `ClickOnly`, `HoverOnly`, or `HoverAndClick` |
-| `HoverDelayMs` | `int` | `300` | Hover dwell time in ms before switching (`>= 100`) |
+| `HoverDelayMs` | `int` | `200` | Hover dwell time in ms before switching (`>= 100`) |
 | `AnimationDurationMs` | `int` | `220` | Slide animation duration in ms (`0–1000`) |
 | `EasingMode` | `EasingType` | `CubicOut` | `CubicOut`, `QuintOut`, `EaseInOut`, or `Linear` |
 | `PositioningStrategy` | `PositioningMode` | `AlternatingLeftRight` | `AlternatingLeftRight`, `KeepSide`, `RightOnly`, `LeftOnly` |
-| `MaxManagedWindows` | `int` | `6` | Maximum managed windows per monitor |
+| `MaxManagedWindows` | `int` | `6` | Maximum non-minimized managed windows per monitor/desktop |
 | `WindowGapPx` | `int` | `4` | Horizontal gap between stage and edge strips (`0–32`) |
 | `VerticalPaddingPx` | `int` | `0` | Top/bottom padding inside the work area (`0–40`) |
 | `AutoManageNewWindows` | `bool` | `true` | Automatically tile newly opened eligible windows |
 | `CurrentVirtualDesktopOnly` | `bool` | `true` | Restrict management to the active virtual desktop |
-| `MinimizeToTrayOnClose` | `bool` | `false` | Hide to tray on `X` instead of exiting & restoring |
+| `MinimizeToTrayOnClose` | `bool` | `true` | Hide to tray on `X` instead of exiting & restoring |
 | `StartWithWindows` | `bool` | `false` | Syncs with `HKCU\...\Run\FiyndCanvas` (`--minimized`) |
 | `EnabledMonitorIds` | `List<string>` | `[]` | Empty = all monitors enabled; `["__NONE__"]` = none |
 | `EnabledVirtualDesktopIds` | `List<Guid>` | `[]` | Empty = all virtual desktops enabled |
-| `ExcludedProcesses` | `List<string>` | *9 system procs* | Process names ignored by the manager |
+| `ExcludedProcesses` | `List<string>` | *21 default procs* | Process names ignored by the manager |
 
-**Default `ExcludedProcesses`**: `Taskmgr`, `ScreenClippingHost`, `SnippingTool`, `SearchHost`, `ShellExperienceHost`, `StartMenuExperienceHost`, `LockApp`, `TextInputHost`, `SystemSettings`.
+**Default `ExcludedProcesses`**:
+- System/shell overlays: `Taskmgr`, `ScreenClippingHost`, `SearchHost`, `ShellExperienceHost`, `StartMenuExperienceHost`, `LockApp`, `TextInputHost`, `SystemSettings`
+- Small-window utilities *(remain floating until maximized)*: `SnippingTool`, `CalculatorApp`, `Calculator`, `StickyNotes`, `Microsoft.Notes`, `Time`, `Charmap`, `Magnify`, `osk`, `SoundRecorder`, `VoiceRecorder`, `QuickAssist`, `PowerToys.ColorPickerUI`
 
 ---
 
@@ -146,23 +158,24 @@ fiynd_canvas/
 │   ├── AppSettings.cs               # Settings model & enums
 │   └── SettingsService.cs           # JSON persistence + HKCU Run registry sync
 ├── Core/
-│   ├── HoverSwitchController.cs     # 25 ms cursor poller & anti-cascade lock
-│   ├── LayoutEngine.cs              # Stage/strip geometry & side assignment
-│   ├── ManagedWindow.cs             # Tracked window state, bounds & pin side
-│   ├── OpenCanvasManager.cs         # Central coordinator & WinEvent dispatcher
-│   └── TransitionAnimator.cs        # CompositionTarget.Rendering frame animator
+│   ├── HoverSwitchController.cs     # 25 ms cursor poller, fullscreen check & anti-cascade lock
+│   ├── LayoutEngine.cs              # Stage/strip geometry, Z-order & balanced side assignment
+│   ├── ManagedWindow.cs             # Tracked window state, sequence ID, app icon & pin side
+│   ├── OpenCanvasManager.cs         # Central coordinator, auto-rescan & WinEvent dispatcher
+│   └── TransitionAnimator.cs        # CompositionTarget.Rendering frame animator & DeferWindowPos
 ├── Platform/
 │   ├── MonitorService.cs            # Multi-monitor work area & neighbor detection
 │   ├── NativeMethods.cs             # Win32 / DWM P/Invoke declarations
 │   ├── VirtualDesktopHelper.cs      # Windows Virtual Desktop ID resolution
-│   ├── WindowHelper.cs              # Eligibility filtering, DWM insets, region clips
+│   ├── WindowHelper.cs              # Eligibility, UWP child resolution, icons, fullscreen & clips
 │   └── WinEventListener.cs          # SetWinEventHook foreground/show/move events
 ├── UI/
+│   ├── StripOverlayManager.cs       # Frosted-glass topmost edge-strip overlays & icon pills
 │   └── TrayIconManager.cs           # NotifyIcon, context menu & paused badge
 ├── installer/
-│   └── FiyndCanvasSetup.iss         # Inno Setup 6 installer script
-├── App.xaml(.cs)                    # Entry point, single-instance mutex & lifecycle
-├── MainWindow.xaml(.cs)             # Settings, Desktop Preview & exclusions UI
-├── app.manifest                     # PerMonitorV2 DPI & Windows manifest
+│   └── FiyndCanvasSetup.iss         # Inno Setup 7 installer script
+├── App.xaml(.cs)                    # Entry point, dark tooltip style, single-instance mutex & lifecycle
+├── MainWindow.xaml(.cs)             # Settings, drag-and-drop Desktop Preview & exclusions UI
+├── app.manifest                     # PerMonitorV2 DPI & requireAdministrator UAC manifest
 └── WindowsOpenCanvas.csproj         # .NET 10 WPF + WinForms project definition
 ```

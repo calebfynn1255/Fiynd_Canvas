@@ -36,4 +36,4 @@ Name: "{autodesktop}\Fiynd Canvas"; Filename: "{app}\FiyndCanvas.exe"; Tasks: de
 Root: HKCU; Subkey: "SOFTWARE\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "FiyndCanvas"; ValueData: """{app}\FiyndCanvas.exe"" --minimized"; Flags: uninsdeletevalue; Tasks: autostart
 
 [Run]
-Filename: "{app}\FiyndCanvas.exe"; Description: "{cm:LaunchProgram,Fiynd Canvas}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\FiyndCanvas.exe"; Description: "{cm:LaunchProgram,Fiynd Canvas}"; Flags: nowait postinstall skipifsilent shellexec

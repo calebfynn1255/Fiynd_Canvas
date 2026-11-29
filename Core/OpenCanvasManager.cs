@@ -14,6 +14,7 @@ internal sealed class OpenCanvasManager : IDisposable
     private readonly TransitionAnimator _animator;
     private readonly HoverSwitchController _hoverController;
     private readonly StripOverlayManager _stripOverlays;
+    private readonly DispatcherTimer _autoRescanTimer;
     private readonly uint _currentPid;
 
     private readonly Dictionary<IntPtr, ManagedWindow> _windows = new();
@@ -44,6 +45,17 @@ internal sealed class OpenCanvasManager : IDisposable
             () => NativeMethods.GetForegroundWindow(),
             () => Settings);
         _stripOverlays = new StripOverlayManager(hwnd => RunOnUi(() => ActivateWindow(hwnd)));
+        _autoRescanTimer = new DispatcherTimer(DispatcherPriority.Background, _dispatcher)
+        {
+            Interval = TimeSpan.FromMilliseconds(1500)
+        };
+        _autoRescanTimer.Tick += (_, _) =>
+        {
+            if (_engineActive && Settings.Enabled && Settings.AutoManageNewWindows && !_animator.IsAnimating)
+            {
+                ScanEligibleWindows(relayoutIfEnabled: true, notifyOnlyIfChanged: true);
+            }
+        };
 
         WireEvents();
     }
@@ -67,12 +79,13 @@ internal sealed class OpenCanvasManager : IDisposable
     public void Start()
     {
         _winEvents.Start();
-        ScanEligibleWindows();
+        ScanEligibleWindows(relayoutIfEnabled: false);
         _engineActive = Settings.Enabled;
 
         if (_engineActive)
         {
             _hoverController.Start();
+            _autoRescanTimer.Start();
             RelayoutAllMonitors();
         }
     }
@@ -100,19 +113,21 @@ internal sealed class OpenCanvasManager : IDisposable
         {
             _engineActive = false;
             _hoverController.Stop();
+            _autoRescanTimer.Stop();
             RestoreAllWindows();
         }
         else if (!wasActive && Settings.Enabled)
         {
             _engineActive = true;
-            ScanEligibleWindows();
+            ScanEligibleWindows(relayoutIfEnabled: false);
             _hoverController.Start();
+            _autoRescanTimer.Start();
             RelayoutAllMonitors();
         }
         else if (Settings.Enabled)
         {
             RestoreDisabledMonitorWindows();
-            ScanEligibleWindows();
+            ScanEligibleWindows(relayoutIfEnabled: false);
             EnforceMaxManagedWindows();
             RelayoutAllMonitors();
         }
@@ -129,17 +144,37 @@ internal sealed class OpenCanvasManager : IDisposable
         if (enabled)
         {
             _engineActive = true;
-            ScanEligibleWindows();
+            ScanEligibleWindows(relayoutIfEnabled: false);
             _hoverController.Start();
+            _autoRescanTimer.Start();
+            EnforceMaxManagedWindows();
             RelayoutAllMonitors();
         }
         else
         {
             _engineActive = false;
             _hoverController.Stop();
+            _autoRescanTimer.Stop();
             RestoreAllWindows();
         }
 
+        StateChanged?.Invoke();
+    }
+
+    public void ActivateAndRelayout()
+    {
+        if (!Settings.Enabled)
+        {
+            Settings.Enabled = true;
+            _settingsService.Save(Settings);
+        }
+
+        _engineActive = true;
+        _hoverController.Start();
+        _autoRescanTimer.Start();
+        ScanEligibleWindows(relayoutIfEnabled: false);
+        EnforceMaxManagedWindows();
+        RelayoutAllMonitors();
         StateChanged?.Invoke();
     }
 
@@ -148,6 +183,7 @@ internal sealed class OpenCanvasManager : IDisposable
         if (_engineActive)
         {
             _hoverController.Stop();
+            _autoRescanTimer.Stop();
             _engineActive = false;
             RestoreAllWindows();
         }
@@ -160,12 +196,13 @@ internal sealed class OpenCanvasManager : IDisposable
 
         Settings = new AppSettings();
         _settingsService.Save(Settings);
-        ScanEligibleWindows();
+        ScanEligibleWindows(relayoutIfEnabled: false);
 
         if (Settings.Enabled)
         {
             _engineActive = true;
             _hoverController.Start();
+            _autoRescanTimer.Start();
             RelayoutAllMonitors();
         }
 
@@ -258,10 +295,11 @@ internal sealed class OpenCanvasManager : IDisposable
         StateChanged?.Invoke();
     }
 
-    public void ScanEligibleWindows()
+    public void ScanEligibleWindows(bool relayoutIfEnabled = true, bool notifyOnlyIfChanged = false)
     {
         var monitors = MonitorService.GetAllMonitors();
         var discovered = new List<IntPtr>();
+        bool changed = false;
 
         NativeMethods.EnumWindows((hwnd, _) =>
         {
@@ -269,25 +307,80 @@ internal sealed class OpenCanvasManager : IDisposable
             return true;
         }, IntPtr.Zero);
 
-        foreach (var dead in _windows.Keys.Where(h => !NativeMethods.IsWindow(h)).ToList())
+        foreach (var dead in _windows.Keys.Where(h => !NativeMethods.IsWindow(h) || !NativeMethods.IsWindowVisible(h)).ToList())
         {
+            if (_windows.TryGetValue(dead, out var deadWin) &&
+                _activePerMonitor.TryGetValue(deadWin.MonitorHandle, out var activeHwnd) &&
+                activeHwnd == dead)
+            {
+                _activePerMonitor.Remove(deadWin.MonitorHandle);
+            }
             _windows.Remove(dead);
+            changed = true;
         }
 
         foreach (var hwnd in discovered)
         {
-            if (_windows.ContainsKey(hwnd)) continue;
-            TryTrackWindow(hwnd, monitors, respectMaxLimit: true);
+            if (_windows.TryGetValue(hwnd, out var existing))
+            {
+                bool nowMinimized = NativeMethods.IsIconic(hwnd);
+                if (existing.IsMinimized != nowMinimized)
+                {
+                    existing.IsMinimized = nowMinimized;
+                    if (nowMinimized)
+                    {
+                        existing.ExposedStripRect = default;
+                        if (existing.HasRegionClip)
+                        {
+                            WindowHelper.ClearRegionClip(hwnd);
+                            existing.HasRegionClip = false;
+                        }
+                    }
+                    changed = true;
+                }
+
+                var currentMon = MonitorService.GetMonitorForWindow(hwnd, monitors);
+                if (currentMon != null && WindowHelper.IsFullscreenOnMonitor(hwnd, currentMon))
+                {
+                    if (_activePerMonitor.TryGetValue(existing.MonitorHandle, out var activeHwnd) && activeHwnd == hwnd)
+                        _activePerMonitor.Remove(existing.MonitorHandle);
+                    _windows.Remove(hwnd);
+                    changed = true;
+                    continue;
+                }
+
+                if (currentMon != null && existing.MonitorHandle != currentMon.Handle && IsMonitorEnabled(currentMon))
+                {
+                    existing.MonitorHandle = currentMon.Handle;
+                    changed = true;
+                }
+                continue;
+            }
+
+            if (TryTrackWindow(hwnd, monitors, respectMaxLimit: true))
+                changed = true;
         }
 
         var fg = NativeMethods.GetForegroundWindow();
         if (_windows.TryGetValue(fg, out var fgWin))
         {
-            fgWin.LastActiveUtc = DateTime.UtcNow;
-            _activePerMonitor[fgWin.MonitorHandle] = fgWin.Hwnd;
+            if (!_activePerMonitor.TryGetValue(fgWin.MonitorHandle, out var curActive) || curActive != fgWin.Hwnd)
+            {
+                fgWin.LastActiveUtc = DateTime.UtcNow;
+                _activePerMonitor[fgWin.MonitorHandle] = fgWin.Hwnd;
+            }
         }
 
-        StateChanged?.Invoke();
+        if (relayoutIfEnabled && changed && Settings.Enabled)
+        {
+            EnforceMaxManagedWindows();
+            RelayoutAllMonitors();
+        }
+
+        if (!notifyOnlyIfChanged || changed)
+        {
+            StateChanged?.Invoke();
+        }
     }
 
     public void ActivateWindow(IntPtr hwnd)
@@ -659,7 +752,7 @@ internal sealed class OpenCanvasManager : IDisposable
                 return false;
         }
 
-        if (WindowHelper.IsFullscreenOnMonitor(hwnd, mon))
+        if (WindowHelper.IsD3DFullscreenActive() || WindowHelper.IsFullscreenOnMonitor(hwnd, mon))
             return false;
 
         var visualRect = WindowHelper.GetVisualRect(hwnd);
@@ -758,7 +851,8 @@ internal sealed class OpenCanvasManager : IDisposable
         else if (_hiddenForFullscreen)
         {
             _hiddenForFullscreen = false;
-            RefreshStripOverlays();
+            ScanEligibleWindows(relayoutIfEnabled: false, notifyOnlyIfChanged: true);
+            RelayoutAllMonitors();
         }
     }
 
@@ -803,6 +897,7 @@ internal sealed class OpenCanvasManager : IDisposable
 
     public void Dispose()
     {
+        _autoRescanTimer.Stop();
         _stripOverlays.Dispose();
         _hoverController.Dispose();
         _winEvents.Dispose();
