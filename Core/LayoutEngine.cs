@@ -9,7 +9,8 @@ internal sealed record WindowLayoutPlan(
     NativeMethods.RECT ExposedStripRect,
     bool IsActive,
     bool NeedsRegionClip,
-    NativeMethods.RECT AllowedClipRect);
+    NativeMethods.RECT AllowedClipRect,
+    int ZOrderPriority = 0);
 
 internal sealed class LayoutEngine
 {
@@ -70,7 +71,7 @@ internal sealed class LayoutEngine
         var inactive = visible
             .Where(w => w != activeWindow)
             .OrderBy(w => w.CustomOrder)
-            .ThenByDescending(w => w.LastActiveUtc)
+            .ThenBy(w => w.SequenceId)
             .ToList();
 
         AssignSides(inactive, incomingPreviousSide, settings.PositioningStrategy);
@@ -118,7 +119,8 @@ internal sealed class LayoutEngine
             activeRect,
             IsActive: true,
             NeedsRegionClip: false,
-            AllowedClipRect: work));
+            AllowedClipRect: work,
+            ZOrderPriority: int.MaxValue));
 
         // Keep inactive windows at the exact same width as the active stage so switching
         // is a pure horizontal slide with zero window-resize reflows or flicker.
@@ -152,14 +154,14 @@ internal sealed class LayoutEngine
                     Bottom = work.Bottom
                 };
 
-                bool needsClip = monitor.HasLeftNeighbor && target.Left < work.Left;
                 plans.Add(new WindowLayoutPlan(
                     w,
                     target,
                     exposed,
                     IsActive: false,
-                    NeedsRegionClip: needsClip,
-                    AllowedClipRect: work));
+                    NeedsRegionClip: true,
+                    AllowedClipRect: exposed,
+                    ZOrderPriority: leftWindows.Count - 1 - i));
             }
         }
 
@@ -192,14 +194,14 @@ internal sealed class LayoutEngine
                     Bottom = work.Bottom
                 };
 
-                bool needsClip = monitor.HasRightNeighbor && target.Right > work.Right;
                 plans.Add(new WindowLayoutPlan(
                     w,
                     target,
                     exposed,
                     IsActive: false,
-                    NeedsRegionClip: needsClip,
-                    AllowedClipRect: work));
+                    NeedsRegionClip: true,
+                    AllowedClipRect: exposed,
+                    ZOrderPriority: i));
             }
         }
 
@@ -234,46 +236,87 @@ internal sealed class LayoutEngine
         }
 
         // AlternatingLeftRight:
+        // - Always honor explicit PinnedSide first.
         // - With 2 windows (1 inactive): outgoing window goes to the OPPOSITE side of where the
         //   incoming window came from, so 2 windows alternate Left <-> Center <-> Right.
-        // - With 3+ windows (2+ inactive): other inactive windows keep their LastSide, and the
-        //   outgoing window (i == 0) fills the side vacated by the incoming window (or opposite if
-        //   incomingPreviousSide is null/only one side is occupied) so windows never bunch up or carousel.
-        for (int i = 0; i < inactive.Count; i++)
+        // - With 3+ windows (2+ inactive): keep Left and Right balanced (at most ceil(N/2) per side)
+        //   while preserving existing LastSide assignments so strips don't randomly jump or bunch up.
+        foreach (var w in inactive)
         {
-            var w = inactive[i];
-
             if (w.PinnedSide.HasValue)
             {
                 w.AssignedSide = w.PinnedSide.Value;
-                continue;
             }
+        }
 
-            if (i == 0 && incomingPreviousSide.HasValue)
+        var unpinned = inactive.Where(w => !w.PinnedSide.HasValue).ToList();
+        if (unpinned.Count == 0)
+            return;
+
+        if (inactive.Count == 1)
+        {
+            var single = unpinned[0];
+            single.AssignedSide = incomingPreviousSide.HasValue
+                ? (incomingPreviousSide == EdgeSide.Right ? EdgeSide.Left : EdgeSide.Right)
+                : (single.LastSide ?? EdgeSide.Right);
+            return;
+        }
+
+        int leftCount = inactive.Count(w => w.PinnedSide == EdgeSide.Left);
+        int rightCount = inactive.Count(w => w.PinnedSide == EdgeSide.Right);
+        int maxPerSide = (inactive.Count + 1) / 2;
+
+        // Identify the most recently active unpinned window (the outgoing stage window, if any)
+        var outgoing = unpinned.OrderByDescending(w => w.LastActiveUtc).First();
+        var pending = new List<ManagedWindow>();
+
+        foreach (var w in unpinned)
+        {
+            if (w == outgoing && incomingPreviousSide.HasValue)
             {
-                if (inactive.Count == 1)
-                {
-                    w.AssignedSide = incomingPreviousSide == EdgeSide.Right ? EdgeSide.Left : EdgeSide.Right;
-                }
-                else
-                {
-                    // Check if any other inactive window is already on the opposite side
-                    EdgeSide opposite = incomingPreviousSide == EdgeSide.Right ? EdgeSide.Left : EdgeSide.Right;
-                    bool otherOnOpposite = inactive.Skip(1).Any(o => (o.PinnedSide ?? o.LastSide) == opposite);
-                    w.AssignedSide = otherOnOpposite ? incomingPreviousSide.Value : opposite;
-                }
+                pending.Add(w);
                 continue;
             }
 
-            if (w.LastSide.HasValue)
+            if (w.LastSide == EdgeSide.Left && leftCount < maxPerSide)
             {
-                w.AssignedSide = w.LastSide.Value;
-                continue;
+                w.AssignedSide = EdgeSide.Left;
+                leftCount++;
             }
+            else if (w.LastSide == EdgeSide.Right && rightCount < maxPerSide)
+            {
+                w.AssignedSide = EdgeSide.Right;
+                rightCount++;
+            }
+            else
+            {
+                pending.Add(w);
+            }
+        }
 
-            // Fresh window with no history — alternate based on index.
-            EdgeSide defaultFirst = incomingPreviousSide == EdgeSide.Right ? EdgeSide.Left : EdgeSide.Right;
-            w.AssignedSide = i % 2 == 0 ? defaultFirst : (defaultFirst == EdgeSide.Right ? EdgeSide.Left : EdgeSide.Right);
+        foreach (var w in pending)
+        {
+            if (leftCount < rightCount)
+            {
+                w.AssignedSide = EdgeSide.Left;
+                leftCount++;
+            }
+            else if (rightCount < leftCount)
+            {
+                w.AssignedSide = EdgeSide.Right;
+                rightCount++;
+            }
+            else if (w == outgoing && incomingPreviousSide.HasValue)
+            {
+                w.AssignedSide = incomingPreviousSide.Value;
+                if (incomingPreviousSide.Value == EdgeSide.Left) leftCount++;
+                else rightCount++;
+            }
+            else
+            {
+                w.AssignedSide = EdgeSide.Right;
+                rightCount++;
+            }
         }
     }
 }

@@ -1,6 +1,7 @@
 using System.Windows.Threading;
 using WindowsOpenCanvas.Configuration;
 using WindowsOpenCanvas.Platform;
+using WindowsOpenCanvas.UI;
 
 namespace WindowsOpenCanvas.Core;
 
@@ -12,10 +13,12 @@ internal sealed class OpenCanvasManager : IDisposable
     private readonly LayoutEngine _layoutEngine;
     private readonly TransitionAnimator _animator;
     private readonly HoverSwitchController _hoverController;
+    private readonly StripOverlayManager _stripOverlays;
     private readonly uint _currentPid;
 
     private readonly Dictionary<IntPtr, ManagedWindow> _windows = new();
     private readonly Dictionary<IntPtr, IntPtr> _activePerMonitor = new();
+    private int _nextSequenceId;
     private Guid? _lastDesktopId;
     private bool _engineActive;
     private DateTime _suppressForegroundUntilUtc = DateTime.MinValue;
@@ -39,6 +42,7 @@ internal sealed class OpenCanvasManager : IDisposable
             () => _windows.Values.ToList(),
             () => NativeMethods.GetForegroundWindow(),
             () => Settings);
+        _stripOverlays = new StripOverlayManager(hwnd => RunOnUi(() => ActivateWindow(hwnd)));
 
         WireEvents();
     }
@@ -54,6 +58,8 @@ internal sealed class OpenCanvasManager : IDisposable
         _winEvents.WindowTitleChanged += hwnd => RunOnUi(() => OnWindowTitleChanged(hwnd));
 
         _hoverController.HoverSwitchRequested += hwnd => RunOnUi(() => ActivateWindow(hwnd));
+        _animator.AnimationStarted += () => _stripOverlays.HideAll();
+        _animator.AnimationCompleted += RefreshStripOverlays;
     }
 
     public void Start()
@@ -241,7 +247,7 @@ internal sealed class OpenCanvasManager : IDisposable
             return;
         }
 
-        _suppressForegroundUntilUtc = DateTime.UtcNow.AddMilliseconds(300);
+        _suppressForegroundUntilUtc = DateTime.UtcNow.AddMilliseconds(Math.Max(300, Settings.AnimationDurationMs + 200));
         WindowHelper.ForceForegroundWindow(hwnd);
 
         PromoteWindow(target);
@@ -344,6 +350,8 @@ internal sealed class OpenCanvasManager : IDisposable
 
     public void RestoreAllWindows()
     {
+        _animator.Stop();
+        _stripOverlays.HideAll();
         // Restore least-recent first so the most-recent active window ends up on top
         foreach (var win in _windows.Values.OrderBy(w => w.LastActiveUtc))
         {
@@ -410,6 +418,7 @@ internal sealed class OpenCanvasManager : IDisposable
 
             if (!IsCurrentVirtualDesktopEnabled())
             {
+                _stripOverlays.HideAll();
                 StateChanged?.Invoke();
                 return;
             }
@@ -431,11 +440,20 @@ internal sealed class OpenCanvasManager : IDisposable
             }
         }
 
-        if (win == null) return;
+        if (win == null)
+        {
+            // Hide topmost strip overlays when Start Menu, Alt+Tab, or an unmanaged window takes focus
+            _stripOverlays.HideAll();
+            return;
+        }
 
         if (_activePerMonitor.TryGetValue(win.MonitorHandle, out var currentActive))
         {
-            if (currentActive == hwnd) return;
+            if (currentActive == hwnd)
+            {
+                RefreshStripOverlays();
+                return;
+            }
             if (!Settings.IsClickEnabled) return;
         }
 
@@ -487,8 +505,13 @@ internal sealed class OpenCanvasManager : IDisposable
 
     private void OnWindowClosedOrHidden(IntPtr hwnd)
     {
-        if (!_windows.ContainsKey(hwnd)) return;
+        if (!_windows.TryGetValue(hwnd, out var closedWin)) return;
         if (NativeMethods.IsWindow(hwnd) && NativeMethods.IsWindowVisible(hwnd)) return;
+
+        if (_activePerMonitor.TryGetValue(closedWin.MonitorHandle, out var activeHwnd) && activeHwnd == hwnd)
+        {
+            _activePerMonitor.Remove(closedWin.MonitorHandle);
+        }
 
         _windows.Remove(hwnd);
         if (Settings.Enabled)
@@ -500,7 +523,16 @@ internal sealed class OpenCanvasManager : IDisposable
     {
         if (!_windows.TryGetValue(hwnd, out var win)) return;
         win.IsMinimized = minimized;
-        if (!minimized)
+        if (minimized)
+        {
+            win.ExposedStripRect = default;
+            if (win.HasRegionClip)
+            {
+                WindowHelper.ClearRegionClip(win.Hwnd);
+                win.HasRegionClip = false;
+            }
+        }
+        else
         {
             win.LastActiveUtc = DateTime.UtcNow;
             _activePerMonitor[win.MonitorHandle] = win.Hwnd;
@@ -558,7 +590,7 @@ internal sealed class OpenCanvasManager : IDisposable
 
         if (respectMaxLimit)
         {
-            int countOnDesktop = _windows.Values.Count(w => w.VirtualDesktopId == desktopId);
+            int countOnDesktop = _windows.Values.Count(w => w.VirtualDesktopId == desktopId && !w.IsMinimized);
             if (countOnDesktop >= Settings.MaxManagedWindows)
                 return false;
         }
@@ -574,6 +606,7 @@ internal sealed class OpenCanvasManager : IDisposable
 
         var managed = new ManagedWindow(hwnd, proc, title, mon.Handle, visualRect, wasMax)
         {
+            SequenceId = ++_nextSequenceId,
             IsMinimized = NativeMethods.IsIconic(hwnd),
             VirtualDesktopId = desktopId,
             VirtualDesktopName = desktopName
@@ -611,8 +644,16 @@ internal sealed class OpenCanvasManager : IDisposable
             if (WindowHelper.IsFullscreenOnMonitor(active.Hwnd, mon))
                 continue;
 
+            _activePerMonitor[mon.Handle] = active.Hwnd;
+
             var plans = _layoutEngine.ComputeLayout(mon, onMon, active, null, Settings);
             allPlans.AddRange(plans);
+        }
+
+        if (allPlans.Count == 0)
+        {
+            _stripOverlays.HideAll();
+            return;
         }
 
         _animator.AnimateTo(allPlans, Settings);
@@ -639,8 +680,25 @@ internal sealed class OpenCanvasManager : IDisposable
             _dispatcher.BeginInvoke(action);
     }
 
+    private void RefreshStripOverlays()
+    {
+        if (!_engineActive || !Settings.Enabled || !IsCurrentVirtualDesktopEnabled() || WindowHelper.IsD3DFullscreenActive())
+        {
+            _stripOverlays.HideAll();
+            return;
+        }
+
+        var inactiveStrips = _windows.Values
+            .Where(w => w.IsManaged && !w.IsMinimized && !IsWindowActive(w) && NativeMethods.IsWindow(w.Hwnd))
+            .Where(w => !Settings.CurrentVirtualDesktopOnly || VirtualDesktopHelper.IsOnCurrentVirtualDesktop(w.Hwnd))
+            .ToList();
+
+        _stripOverlays.UpdateOverlays(inactiveStrips);
+    }
+
     public void Dispose()
     {
+        _stripOverlays.Dispose();
         _hoverController.Dispose();
         _winEvents.Dispose();
         _animator.Dispose();

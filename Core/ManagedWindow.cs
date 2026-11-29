@@ -1,3 +1,4 @@
+using System.Windows.Media;
 using WindowsOpenCanvas.Platform;
 
 namespace WindowsOpenCanvas.Core;
@@ -23,12 +24,14 @@ internal sealed class ManagedWindow
     public EdgeSide? LastSide { get; set; }
     public EdgeSide? PinnedSide { get; set; }
     public int CustomOrder { get; set; }
+    public int SequenceId { get; init; }
     public Guid? VirtualDesktopId { get; set; }
     public string VirtualDesktopName { get; set; } = "Desktop 1";
     public DateTime LastActiveUtc { get; set; } = DateTime.UtcNow;
     public bool IsMinimized { get; set; }
     public bool IsManaged { get; set; } = true;
     public bool HasRegionClip { get; set; }
+    public ImageSource? AppIcon { get; set; }
 
     public ManagedWindow(IntPtr hwnd, string processName, string title, IntPtr monitorHandle, NativeMethods.RECT originalRect, bool wasMaximized)
     {

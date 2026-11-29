@@ -17,6 +17,7 @@ internal sealed class TransitionAnimator : IDisposable
         public required bool NeedsRegionClip { get; init; }
         public required NativeMethods.RECT AllowedClipRect { get; init; }
         public required bool SizeMatchesTarget { get; init; }
+        public required int ZOrderPriority { get; init; }
     }
 
     private readonly Stopwatch _stopwatch = new();
@@ -29,6 +30,8 @@ internal sealed class TransitionAnimator : IDisposable
 
     public bool IsAnimating { get; private set; }
     public bool IsInCooldown => IsAnimating || DateTime.UtcNow < _cooldownUntilUtc;
+    public event Action? AnimationStarted;
+    public event Action? AnimationCompleted;
 
     public TransitionAnimator(System.Windows.Threading.Dispatcher _)
     {
@@ -82,11 +85,13 @@ internal sealed class TransitionAnimator : IDisposable
                 IsActive = plan.IsActive,
                 NeedsRegionClip = plan.NeedsRegionClip,
                 AllowedClipRect = plan.AllowedClipRect,
-                SizeMatchesTarget = sameSize
+                SizeMatchesTarget = sameSize,
+                ZOrderPriority = plan.ZOrderPriority
             });
         }
 
         _firstFrame = true;
+        AnimationStarted?.Invoke();
 
         if (_durationMs <= 16)
         {
@@ -145,52 +150,94 @@ internal sealed class TransitionAnimator : IDisposable
 
         var ordered = _items
             .Where(i => NativeMethods.IsWindow(i.Window.Hwnd))
-            .OrderBy(i => i.IsActive ? 1 : 0)
+            .OrderBy(i => i.ZOrderPriority)
             .ToList();
 
-        foreach (var item in ordered)
+        if (ordered.Count == 0) return;
+
+        bool deferredOk = false;
+        if (_firstFrame || isFinal)
         {
-            var visual = LerpRect(item.StartRect, item.TargetRect, progress);
-            item.Window.CurrentVisualRect = visual;
-            var raw = WindowHelper.VisualToRawRect(visual, item.Insets);
-
-            // Set target size once on the first frame (or final frame), then use SWP_NOSIZE
-            // on intermediate frames so DWM slides the window horizontally with zero reflows.
-            bool applySize = _firstFrame || isFinal;
-            int w = Math.Max(50, item.TargetRect.Width + item.Insets.Left + item.Insets.Right);
-            int h = Math.Max(50, item.TargetRect.Height + item.Insets.Top + item.Insets.Bottom);
-
-            uint flags = NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_ASYNCWINDOWPOS;
-
-            if (!applySize || item.SizeMatchesTarget)
+            // Commit positions and top-to-bottom Z-order atomically in one frame so DirectComposition/Electron
+            // windows never reorder asynchronously behind each other's backs.
+            var topDown = ordered.AsEnumerable().Reverse().ToList();
+            IntPtr hdwp = NativeMethods.BeginDeferWindowPos(topDown.Count);
+            if (hdwp != IntPtr.Zero)
             {
-                flags |= NativeMethods.SWP_NOSIZE;
+                IntPtr insertAfter = NativeMethods.HWND_TOP;
+                bool allOk = true;
+                foreach (var item in topDown)
+                {
+                    var visual = LerpRect(item.StartRect, item.TargetRect, progress);
+                    item.Window.CurrentVisualRect = visual;
+                    var raw = WindowHelper.VisualToRawRect(visual, item.Insets);
+                    int w = Math.Max(50, item.TargetRect.Width + item.Insets.Left + item.Insets.Right);
+                    int h = Math.Max(50, item.TargetRect.Height + item.Insets.Top + item.Insets.Bottom);
+
+                    uint flags = NativeMethods.SWP_NOACTIVATE;
+                    if (!_firstFrame && !isFinal || item.SizeMatchesTarget)
+                        flags |= NativeMethods.SWP_NOSIZE;
+                    if (!isFinal)
+                        flags |= NativeMethods.SWP_NOSENDCHANGING;
+
+                    hdwp = NativeMethods.DeferWindowPos(hdwp, item.Window.Hwnd, insertAfter, raw.Left, raw.Top, w, h, flags);
+                    if (hdwp == IntPtr.Zero)
+                    {
+                        allOk = false;
+                        break;
+                    }
+                    insertAfter = item.Window.Hwnd;
+                }
+
+                if (allOk)
+                {
+                    deferredOk = NativeMethods.EndDeferWindowPos(hdwp);
+                }
             }
+        }
 
-            bool setTop = _firstFrame && item.IsActive;
-            if (!setTop)
+        if (!deferredOk)
+        {
+            foreach (var item in ordered)
             {
-                flags |= NativeMethods.SWP_NOZORDER;
+                var visual = LerpRect(item.StartRect, item.TargetRect, progress);
+                item.Window.CurrentVisualRect = visual;
+                var raw = WindowHelper.VisualToRawRect(visual, item.Insets);
+
+                bool applySize = _firstFrame || isFinal;
+                int w = Math.Max(50, item.TargetRect.Width + item.Insets.Left + item.Insets.Right);
+                int h = Math.Max(50, item.TargetRect.Height + item.Insets.Top + item.Insets.Bottom);
+
+                uint flags = NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_ASYNCWINDOWPOS;
+
+                if (!applySize || item.SizeMatchesTarget)
+                    flags |= NativeMethods.SWP_NOSIZE;
+
+                if (!_firstFrame && !isFinal)
+                    flags |= NativeMethods.SWP_NOZORDER;
+
+                if (!isFinal)
+                    flags |= NativeMethods.SWP_NOSENDCHANGING;
+
+                IntPtr insertAfter = (_firstFrame || isFinal) ? NativeMethods.HWND_TOP : IntPtr.Zero;
+
+                NativeMethods.SetWindowPos(
+                    item.Window.Hwnd,
+                    insertAfter,
+                    raw.Left,
+                    raw.Top,
+                    w,
+                    h,
+                    flags);
             }
+        }
 
-            if (!isFinal)
+        if (isFinal)
+        {
+            foreach (var item in ordered)
             {
-                flags |= NativeMethods.SWP_NOSENDCHANGING;
-            }
-
-            IntPtr insertAfter = setTop ? NativeMethods.HWND_TOP : IntPtr.Zero;
-
-            NativeMethods.SetWindowPos(
-                item.Window.Hwnd,
-                insertAfter,
-                raw.Left,
-                raw.Top,
-                w,
-                h,
-                flags);
-
-            if (isFinal && item.NeedsRegionClip)
-            {
+                if (!item.NeedsRegionClip) continue;
+                var raw = WindowHelper.VisualToRawRect(item.TargetRect, item.Insets);
                 WindowHelper.ApplyRegionClip(item.Window.Hwnd, raw, item.AllowedClipRect);
                 item.Window.HasRegionClip = true;
             }
@@ -205,6 +252,7 @@ internal sealed class TransitionAnimator : IDisposable
         _stopwatch.Stop();
         IsAnimating = false;
         _cooldownUntilUtc = DateTime.UtcNow.AddMilliseconds(450);
+        AnimationCompleted?.Invoke();
     }
 
     private static NativeMethods.RECT LerpRect(NativeMethods.RECT a, NativeMethods.RECT b, double t) =>
@@ -224,6 +272,14 @@ internal sealed class TransitionAnimator : IDisposable
         EasingType.EaseInOut => t < 0.5 ? 4 * t * t * t : 1 - Math.Pow(-2 * t + 2, 3) / 2,
         _ => 1.0 - Math.Pow(1.0 - t, 3)
     };
+
+    public void Stop()
+    {
+        StopRendering();
+        _stopwatch.Stop();
+        _items.Clear();
+        IsAnimating = false;
+    }
 
     public void Dispose()
     {

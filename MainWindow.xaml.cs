@@ -591,7 +591,13 @@ public partial class MainWindow : Window
         RefreshLists();
     }
 
-    private void OnRestoreAllClick(object sender, RoutedEventArgs e) => _manager.RestoreAllWindows();
+    private void OnRestoreAllClick(object sender, RoutedEventArgs e)
+    {
+        if (_manager.Settings.Enabled)
+            _manager.SetEnabled(false);
+        else
+            _manager.RestoreAllWindows();
+    }
     private void OnHideToTrayClick(object sender, RoutedEventArgs e) => Hide();
     private void OnQuitClick(object sender, RoutedEventArgs e) => _exitAction();
 }

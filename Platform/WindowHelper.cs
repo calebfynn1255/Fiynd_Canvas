@@ -1,6 +1,11 @@
 using System.Diagnostics;
+using System.Drawing;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Windows;
+using System.Windows.Interop;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
 
 namespace WindowsOpenCanvas.Platform;
 
@@ -278,6 +283,107 @@ internal static class WindowHelper
         if (NativeMethods.IsWindow(hwnd))
         {
             NativeMethods.SetWindowRgn(hwnd, IntPtr.Zero, true);
+        }
+    }
+
+    public static ImageSource? GetWindowIcon(IntPtr hwnd)
+    {
+        if (!NativeMethods.IsWindow(hwnd)) return null;
+
+        IntPtr hIcon = IntPtr.Zero;
+        foreach (int iconType in new[] { NativeMethods.ICON_BIG, NativeMethods.ICON_SMALL2, NativeMethods.ICON_SMALL })
+        {
+            if (NativeMethods.SendMessageTimeout(
+                    hwnd,
+                    NativeMethods.WM_GETICON,
+                    (IntPtr)iconType,
+                    IntPtr.Zero,
+                    NativeMethods.SMTO_ABORTIFHUNG,
+                    50,
+                    out IntPtr result) != IntPtr.Zero && result != IntPtr.Zero)
+            {
+                hIcon = result;
+                break;
+            }
+        }
+
+        if (hIcon == IntPtr.Zero)
+            hIcon = NativeMethods.GetClassLongPtr(hwnd, NativeMethods.GCLP_HICON);
+        if (hIcon == IntPtr.Zero)
+            hIcon = NativeMethods.GetClassLongPtr(hwnd, NativeMethods.GCLP_HICONSM);
+
+        if (hIcon != IntPtr.Zero)
+        {
+            try
+            {
+                var src = Imaging.CreateBitmapSourceFromHIcon(
+                    hIcon,
+                    Int32Rect.Empty,
+                    BitmapSizeOptions.FromEmptyOptions());
+                src.Freeze();
+                return src;
+            }
+            catch
+            {
+                // Fall back to process executable icon
+            }
+        }
+
+        try
+        {
+            NativeMethods.GetWindowThreadProcessId(hwnd, out uint pid);
+            if (pid != 0)
+            {
+                string? exe = GetProcessExePath(pid);
+                if (!string.IsNullOrEmpty(exe))
+                {
+                    using var assoc = Icon.ExtractAssociatedIcon(exe);
+                    if (assoc != null)
+                    {
+                        var src = Imaging.CreateBitmapSourceFromHIcon(
+                            assoc.Handle,
+                            Int32Rect.Empty,
+                            BitmapSizeOptions.FromEmptyOptions());
+                        src.Freeze();
+                        return src;
+                    }
+                }
+            }
+        }
+        catch
+        {
+            // Ignore access-denied on protected/elevated processes
+        }
+
+        return null;
+    }
+
+    private static string? GetProcessExePath(uint pid)
+    {
+        IntPtr hProc = NativeMethods.OpenProcess(NativeMethods.PROCESS_QUERY_LIMITED_INFORMATION, false, pid);
+        if (hProc != IntPtr.Zero)
+        {
+            try
+            {
+                var sb = new StringBuilder(1024);
+                uint size = (uint)sb.Capacity;
+                if (NativeMethods.QueryFullProcessImageName(hProc, 0, sb, ref size))
+                    return sb.ToString();
+            }
+            finally
+            {
+                NativeMethods.CloseHandle(hProc);
+            }
+        }
+
+        try
+        {
+            using var proc = Process.GetProcessById((int)pid);
+            return proc.MainModule?.FileName;
+        }
+        catch
+        {
+            return null;
         }
     }
 }

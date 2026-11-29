@@ -1,17 +1,17 @@
 {
   "format": 1,
   "restore": {
-    "C:\\Users\\Fynn\\.gemini\\antigravity\\scratch\\WindowsOpenCanvas\\WindowsOpenCanvas.csproj": {}
+    "C:\\Users\\Fynn\\fiynd_canvas\\WindowsOpenCanvas.csproj": {}
   },
   "projects": {
-    "C:\\Users\\Fynn\\.gemini\\antigravity\\scratch\\WindowsOpenCanvas\\WindowsOpenCanvas.csproj": {
+    "C:\\Users\\Fynn\\fiynd_canvas\\WindowsOpenCanvas.csproj": {
       "version": "1.0.0",
       "restore": {
-        "projectUniqueName": "C:\\Users\\Fynn\\.gemini\\antigravity\\scratch\\WindowsOpenCanvas\\WindowsOpenCanvas.csproj",
+        "projectUniqueName": "C:\\Users\\Fynn\\fiynd_canvas\\WindowsOpenCanvas.csproj",
         "projectName": "FiyndCanvas",
-        "projectPath": "C:\\Users\\Fynn\\.gemini\\antigravity\\scratch\\WindowsOpenCanvas\\WindowsOpenCanvas.csproj",
+        "projectPath": "C:\\Users\\Fynn\\fiynd_canvas\\WindowsOpenCanvas.csproj",
         "packagesPath": "C:\\Users\\Fynn\\.nuget\\packages\\",
-        "outputPath": "C:\\Users\\Fynn\\.gemini\\antigravity\\scratch\\WindowsOpenCanvas\\obj\\",
+        "outputPath": "C:\\Users\\Fynn\\fiynd_canvas\\obj\\",
         "projectStyle": "PackageReference",
         "configFilePaths": [
           "C:\\Users\\Fynn\\AppData\\Roaming\\NuGet\\NuGet.Config"
@@ -355,11 +355,6 @@
             "System.Xml.XPath": "(,4.3.32767]",
             "System.Xml.XPath.XDocument": "(,5.0.32767]"
           }
-        }
-      },
-      "runtimes": {
-        "win-x64": {
-          "#import": []
         }
       }
     }

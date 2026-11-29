@@ -1,0 +1,5 @@
+C:\Users\Fynn\fiynd_canvas\publish\FiyndCanvas.exe
+C:\Users\Fynn\fiynd_canvas\publish\FiyndCanvas.dll
+C:\Users\Fynn\fiynd_canvas\publish\FiyndCanvas.deps.json
+C:\Users\Fynn\fiynd_canvas\publish\FiyndCanvas.runtimeconfig.json
+C:\Users\Fynn\fiynd_canvas\publish\FiyndCanvas.pdb
