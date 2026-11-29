@@ -12,6 +12,7 @@ public partial class App : System.Windows.Application
     private OpenCanvasManager? _manager;
     private TrayIconManager? _tray;
     private MainWindow? _mainWindow;
+    private bool _isExiting;
 
     protected override void OnStartup(StartupEventArgs e)
     {
@@ -33,7 +34,7 @@ public partial class App : System.Windows.Application
         _manager = new OpenCanvasManager(Dispatcher, settingsService);
         _manager.Start();
 
-        _tray = new TrayIconManager(_manager, ShowSettingsWindow, ExitApplication);
+        _tray = new TrayIconManager(_manager, ShowSettingsWindow, () => Dispatcher.BeginInvoke(ExitApplication));
         SessionEnding += (_, _) => _manager?.RestoreAllWindows();
 
         bool startMinimized = e.Args.Any(a => string.Equals(a, "--minimized", StringComparison.OrdinalIgnoreCase));
@@ -60,6 +61,9 @@ public partial class App : System.Windows.Application
 
     private void ExitApplication()
     {
+        if (_isExiting) return;
+        _isExiting = true;
+
         if (_manager != null)
         {
             _manager.RestoreAllWindows();
@@ -71,8 +75,12 @@ public partial class App : System.Windows.Application
         _tray = null;
 
         _mainWindow?.ForceClose();
-        _singleInstanceMutex?.ReleaseMutex();
+        _mainWindow = null;
+
+        try { _singleInstanceMutex?.ReleaseMutex(); } catch { }
         _singleInstanceMutex?.Dispose();
+        _singleInstanceMutex = null;
+
         Shutdown();
     }
 

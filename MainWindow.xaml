@@ -356,9 +356,14 @@
                             <Grid x:Name="DesktopPreviewGrid"/>
                         </Border>
 
-                        <TextBlock Text="Use 'Main' to set the center stage app, or 'L' / 'Auto' / 'R' to place secondary strips:" Style="{StaticResource MutedLabel}" Margin="0,0,0,6"/>
+                        <TextBlock Text="Drag tiles above or rows below to arrange, or use 'Main' / 'L' / 'Auto' / 'R' to place windows:" Style="{StaticResource MutedLabel}" Margin="0,0,0,6"/>
                         <ListBox x:Name="ManagedWindowsList"
                                  Height="170"
+                                 AllowDrop="True"
+                                 PreviewMouseLeftButtonDown="OnListPreviewMouseLeftButtonDown"
+                                 PreviewMouseMove="OnListPreviewMouseMove"
+                                 DragOver="OnListDragOver"
+                                 Drop="OnListDrop"
                                  Background="#0F172A"
                                  BorderBrush="#334155"
                                  Foreground="#F1F5F9">

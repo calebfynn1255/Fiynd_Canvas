@@ -36,7 +36,7 @@ Fiynd Canvas is a Windows desktop window manager built with WPF, WinForms tray i
 
 4. **Hover Switching with Anti-Cascade Lock (`HoverSwitchController`)**
    - Polls cursor coordinates every `25 ms` on `DispatcherPriority.Input`.
-   - When the cursor rests inside an inactive window's exposed edge strip for at least `HoverDelayMs` (minimum `100 ms`, default `400 ms`), Fiynd Canvas activates that window.
+   - When the cursor rests inside an inactive window's exposed edge strip for at least `HoverDelayMs` (minimum `100 ms`, default `300 ms`), Fiynd Canvas activates that window.
    - After a hover switch, an **anti-cascade lock** requires the cursor to enter the active center stage before another hover switch can arm, preventing accidental rapid-fire switching.
 
 5. **Window Eligibility Filtering (`WindowHelper.IsEligibleWindow`)**
@@ -116,7 +116,7 @@ If the file is missing or corrupt, Fiynd Canvas automatically regenerates defaul
 | `ActiveWidthPercent` | `double` | `90.0` | Stage window width percentage (`50–95`) |
 | `SecondaryVisibilityPercent` | `double` | `10.0` | Width percentage reserved for edge strips (`5–50`) |
 | `ActivationMode` | `SwitchMode` | `HoverAndClick` | `ClickOnly`, `HoverOnly`, or `HoverAndClick` |
-| `HoverDelayMs` | `int` | `400` | Hover dwell time in ms before switching (`>= 100`) |
+| `HoverDelayMs` | `int` | `300` | Hover dwell time in ms before switching (`>= 100`) |
 | `AnimationDurationMs` | `int` | `220` | Slide animation duration in ms (`0–1000`) |
 | `EasingMode` | `EasingType` | `CubicOut` | `CubicOut`, `QuintOut`, `EaseInOut`, or `Linear` |
 | `PositioningStrategy` | `PositioningMode` | `AlternatingLeftRight` | `AlternatingLeftRight`, `KeepSide`, `RightOnly`, `LeftOnly` |

@@ -29,7 +29,7 @@ public sealed class AppSettings
     public double ActiveWidthPercent { get; set; } = 90.0;
     public double SecondaryVisibilityPercent { get; set; } = 10.0;
     public SwitchMode ActivationMode { get; set; } = SwitchMode.HoverAndClick;
-    public int HoverDelayMs { get; set; } = 400;
+    public int HoverDelayMs { get; set; } = 200;
     public int AnimationDurationMs { get; set; } = 220;
     public EasingType EasingMode { get; set; } = EasingType.CubicOut;
     public PositioningMode PositioningStrategy { get; set; } = PositioningMode.AlternatingLeftRight;
@@ -38,7 +38,7 @@ public sealed class AppSettings
     public int VerticalPaddingPx { get; set; } = 0;
     public bool AutoManageNewWindows { get; set; } = true;
     public bool CurrentVirtualDesktopOnly { get; set; } = true;
-    public bool MinimizeToTrayOnClose { get; set; } = false;
+    public bool MinimizeToTrayOnClose { get; set; } = true;
     public bool StartWithWindows { get; set; } = false;
 
     /// <summary>

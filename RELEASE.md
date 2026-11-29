@@ -54,7 +54,7 @@
 2. **Active Stage & Edge Strips**: Your focused window automatically takes the center stage (`90%` width by default), while other windows slide to the left and/or right edges (`10%` total strip width).
 3. **Switch Windows**:
    - **Click** any exposed edge strip to bring that window to the center stage, or
-   - **Hover** your mouse over an edge strip for `400 ms` (configurable) to slide it onto the stage automatically.
+   - **Hover** your mouse over an edge strip for `300 ms` (configurable) to slide it onto the stage automatically.
    - To prevent accidental rapid switching, Fiynd Canvas waits until your cursor enters the center stage before arming the next hover switch.
 4. **System Tray**: Look for the **Fiynd Canvas** icon in your Windows system tray (near the clock) to pause/resume, rescan windows, reopen Settings, or exit and restore all windows.
 
@@ -91,7 +91,7 @@ Right-click the **Fiynd Canvas** tray icon (or double-click to open Settings):
 | **Active Window Width** | `90%` | Percentage of monitor width given to the focused stage window (`50%–95%`). |
 | **Secondary Strip Visibility** | `10%` | Percentage of monitor width reserved for exposed edge strips (`5%–50%`). |
 | **Window Switch Mode** | `HoverAndClick` | Choose between `ClickOnly`, `HoverOnly`, or `HoverAndClick`. |
-| **Hover Activation Delay** | `400 ms` | How long the cursor must rest on a strip before switching (`100 ms` minimum). |
+| **Hover Activation Delay** | `300 ms` | How long the cursor must rest on a strip before switching (`100 ms` minimum). |
 | **Animation Duration** | `220 ms` | Slide transition duration (`0–1000 ms`; `<= 16 ms` is instant). |
 | **Animation Easing** | `CubicOut` | Motion curve: `CubicOut`, `QuintOut`, `EaseInOut`, or `Linear`. |
 | **Positioning Strategy** | `AlternatingLeftRight` | How secondary windows are distributed across left/right edges. |

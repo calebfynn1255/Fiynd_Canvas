@@ -21,6 +21,7 @@ internal sealed class OpenCanvasManager : IDisposable
     private int _nextSequenceId;
     private Guid? _lastDesktopId;
     private bool _engineActive;
+    private bool _hiddenForFullscreen;
     private DateTime _suppressForegroundUntilUtc = DateTime.MinValue;
 
     public AppSettings Settings { get; private set; }
@@ -58,6 +59,7 @@ internal sealed class OpenCanvasManager : IDisposable
         _winEvents.WindowTitleChanged += hwnd => RunOnUi(() => OnWindowTitleChanged(hwnd));
 
         _hoverController.HoverSwitchRequested += hwnd => RunOnUi(() => ActivateWindow(hwnd));
+        _hoverController.FullscreenCheckRequested += CheckFullscreenOverlayVisibility;
         _animator.AnimationStarted += () => _stripOverlays.HideAll();
         _animator.AnimationCompleted += RefreshStripOverlays;
     }
@@ -111,6 +113,7 @@ internal sealed class OpenCanvasManager : IDisposable
         {
             RestoreDisabledMonitorWindows();
             ScanEligibleWindows();
+            EnforceMaxManagedWindows();
             RelayoutAllMonitors();
         }
 
@@ -197,6 +200,60 @@ internal sealed class OpenCanvasManager : IDisposable
         }
 
         if (Settings.Enabled)
+            RelayoutAllMonitors();
+        StateChanged?.Invoke();
+    }
+
+    private void EnforceMaxManagedWindows()
+    {
+        int max = Math.Max(1, Settings.MaxManagedWindows);
+        var groups = _windows.Values
+            .Where(w => w.IsManaged && !w.IsMinimized)
+            .GroupBy(w => (w.MonitorHandle, w.VirtualDesktopId))
+            .ToList();
+
+        foreach (var group in groups)
+        {
+            var ordered = group
+                .OrderByDescending(IsWindowActive)
+                .ThenByDescending(w => w.LastActiveUtc)
+                .ToList();
+
+            for (int i = max; i < ordered.Count; i++)
+            {
+                var excess = ordered[i];
+                RestoreSingleWindow(excess);
+                _windows.Remove(excess.Hwnd);
+            }
+        }
+    }
+
+    public void ReorderWindow(IntPtr sourceHwnd, IntPtr targetHwnd, EdgeSide? targetSide = null)
+    {
+        if (!_windows.TryGetValue(sourceHwnd, out var source)) return;
+
+        if (targetSide.HasValue)
+        {
+            source.PinnedSide = targetSide.Value;
+        }
+
+        if (sourceHwnd != targetHwnd)
+        {
+            var list = GetManagedWindows().ToList();
+            int oldIdx = list.FindIndex(w => w.Hwnd == sourceHwnd);
+            int targetIdx = list.FindIndex(w => w.Hwnd == targetHwnd);
+            if (oldIdx >= 0 && targetIdx >= 0)
+            {
+                list.RemoveAt(oldIdx);
+                list.Insert(targetIdx, source);
+                for (int i = 0; i < list.Count; i++)
+                {
+                    list[i].CustomOrder = i;
+                }
+            }
+        }
+
+        if (Settings.Enabled && VirtualDesktopHelper.IsOnCurrentVirtualDesktop(sourceHwnd))
             RelayoutAllMonitors();
         StateChanged?.Invoke();
     }
@@ -536,6 +593,7 @@ internal sealed class OpenCanvasManager : IDisposable
         {
             win.LastActiveUtc = DateTime.UtcNow;
             _activePerMonitor[win.MonitorHandle] = win.Hwnd;
+            EnforceMaxManagedWindows();
         }
 
         if (Settings.Enabled)
@@ -588,15 +646,18 @@ internal sealed class OpenCanvasManager : IDisposable
         Guid? desktopId = VirtualDesktopHelper.GetWindowDesktopId(hwnd);
         string desktopName = desktops.FirstOrDefault(d => d.Id == desktopId)?.Name ?? "Desktop 1";
 
-        if (respectMaxLimit)
-        {
-            int countOnDesktop = _windows.Values.Count(w => w.VirtualDesktopId == desktopId && !w.IsMinimized);
-            if (countOnDesktop >= Settings.MaxManagedWindows)
-                return false;
-        }
-
         var mon = MonitorService.GetMonitorForWindow(hwnd, monitors);
         if (mon == null || !IsMonitorEnabled(mon)) return false;
+
+        if (respectMaxLimit)
+        {
+            int countOnMonitorDesktop = _windows.Values.Count(w =>
+                w.MonitorHandle == mon.Handle &&
+                w.VirtualDesktopId == desktopId &&
+                !w.IsMinimized);
+            if (countOnMonitorDesktop >= Settings.MaxManagedWindows)
+                return false;
+        }
 
         if (WindowHelper.IsFullscreenOnMonitor(hwnd, mon))
             return false;
@@ -680,6 +741,40 @@ internal sealed class OpenCanvasManager : IDisposable
             _dispatcher.BeginInvoke(action);
     }
 
+    private void CheckFullscreenOverlayVisibility()
+    {
+        if (!_engineActive || !Settings.Enabled || _animator.IsAnimating)
+            return;
+
+        bool isFullscreen = IsForegroundFullscreen();
+        if (isFullscreen)
+        {
+            if (!_hiddenForFullscreen)
+            {
+                _hiddenForFullscreen = true;
+                _stripOverlays.HideAll();
+            }
+        }
+        else if (_hiddenForFullscreen)
+        {
+            _hiddenForFullscreen = false;
+            RefreshStripOverlays();
+        }
+    }
+
+    private static bool IsForegroundFullscreen()
+    {
+        if (WindowHelper.IsD3DFullscreenActive())
+            return true;
+
+        IntPtr fg = NativeMethods.GetForegroundWindow();
+        if (fg == IntPtr.Zero) return false;
+
+        var monitors = MonitorService.GetAllMonitors();
+        var mon = MonitorService.GetMonitorForWindow(fg, monitors);
+        return mon != null && WindowHelper.IsFullscreenOnMonitor(fg, mon);
+    }
+
     private void RefreshStripOverlays()
     {
         if (!_engineActive || !Settings.Enabled || !IsCurrentVirtualDesktopEnabled() || WindowHelper.IsD3DFullscreenActive())
@@ -688,8 +783,18 @@ internal sealed class OpenCanvasManager : IDisposable
             return;
         }
 
+        IntPtr fg = NativeMethods.GetForegroundWindow();
+        var monitors = MonitorService.GetAllMonitors();
+        var fgMon = fg != IntPtr.Zero ? MonitorService.GetMonitorForWindow(fg, monitors) : null;
+        IntPtr fullscreenMonitorHandle = (fgMon != null && WindowHelper.IsFullscreenOnMonitor(fg, fgMon))
+            ? fgMon.Handle
+            : IntPtr.Zero;
+
+        _hiddenForFullscreen = fullscreenMonitorHandle != IntPtr.Zero;
+
         var inactiveStrips = _windows.Values
             .Where(w => w.IsManaged && !w.IsMinimized && !IsWindowActive(w) && NativeMethods.IsWindow(w.Hwnd))
+            .Where(w => w.MonitorHandle != fullscreenMonitorHandle)
             .Where(w => !Settings.CurrentVirtualDesktopOnly || VirtualDesktopHelper.IsOnCurrentVirtualDesktop(w.Hwnd))
             .ToList();
 

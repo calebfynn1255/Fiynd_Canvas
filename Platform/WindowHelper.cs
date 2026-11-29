@@ -167,21 +167,29 @@ internal static class WindowHelper
 
     public static bool IsFullscreenOnMonitor(IntPtr hwnd, MonitorBounds monitor)
     {
-        if (NativeMethods.IsZoomed(hwnd))
+        if (hwnd == IntPtr.Zero || !NativeMethods.IsWindow(hwnd))
             return false;
+
+        var rect = GetVisualRect(hwnd);
+        bool coversMonitor = rect.Left <= monitor.MonitorRect.Left + 2 &&
+                             rect.Top <= monitor.MonitorRect.Top + 2 &&
+                             rect.Right >= monitor.MonitorRect.Right - 2 &&
+                             rect.Bottom >= monitor.MonitorRect.Bottom - 2;
+        if (!coversMonitor)
+            return false;
+
+        if (NativeMethods.IsZoomed(hwnd))
+        {
+            // Normal maximized windows stop at WorkArea; fullscreen windows cover the taskbar too.
+            return monitor.MonitorRect.Height > monitor.WorkArea.Height + 4 ||
+                   monitor.MonitorRect.Width > monitor.WorkArea.Width + 4;
+        }
 
         long style = NativeMethods.GetWindowLongPtr(hwnd, NativeMethods.GWL_STYLE).ToInt64();
         bool borderless = (style & NativeMethods.WS_CAPTION) == 0;
-        if (!borderless)
-            return false;
-
-        if (!NativeMethods.GetWindowRect(hwnd, out var rect))
-            return false;
-
-        return rect.Left <= monitor.MonitorRect.Left + 2 &&
-               rect.Top <= monitor.MonitorRect.Top + 2 &&
-               rect.Right >= monitor.MonitorRect.Right - 2 &&
-               rect.Bottom >= monitor.MonitorRect.Bottom - 2;
+        return borderless ||
+               monitor.MonitorRect.Height > monitor.WorkArea.Height + 4 ||
+               monitor.MonitorRect.Width > monitor.WorkArea.Width + 4;
     }
 
     public static bool IsD3DFullscreenActive()

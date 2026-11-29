@@ -1,6 +1,7 @@
 ﻿using System.ComponentModel;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Media;
 using WindowsOpenCanvas.Configuration;
 using WindowsOpenCanvas.Core;
 using WindowsOpenCanvas.Platform;
@@ -10,6 +11,16 @@ namespace WindowsOpenCanvas;
 public partial class MainWindow : Window
 {
     private sealed record DesktopTarget(MonitorBounds Monitor, Guid? VirtualDesktopId, string Label);
+    private sealed record WindowRowItem(
+        IntPtr Hwnd,
+        string ProcessName,
+        string Title,
+        string RoleBadge,
+        string RoleBg,
+        string MainBg,
+        string LeftBg,
+        string AutoBg,
+        string RightBg);
 
     private readonly OpenCanvasManager _manager;
     private readonly Action _exitAction;
@@ -19,6 +30,8 @@ public partial class MainWindow : Window
     private int _selectedDesktopIndex;
     private bool _isLoading;
     private bool _forceClose;
+    private System.Windows.Point _dragStartPoint;
+    private IntPtr _dragSourceHwnd;
 
     internal MainWindow(OpenCanvasManager manager, Action exitAction)
     {
@@ -50,7 +63,7 @@ public partial class MainWindow : Window
 
             // Close (X) exits and restores all windows automatically
             e.Cancel = true;
-            _exitAction();
+            Dispatcher.BeginInvoke(_exitAction);
             return;
         }
         base.OnClosing(e);
@@ -304,18 +317,16 @@ public partial class MainWindow : Window
                     : plan?.Window.AssignedSide == EdgeSide.Right ? "RIGHT"
                     : "IDLE";
 
-                return new
-                {
+                return new WindowRowItem(
                     w.Hwnd,
                     w.ProcessName,
                     w.Title,
-                    RoleBadge = role,
-                    RoleBg = isMain ? stageBg : normalBg,
-                    MainBg = isMain ? selectedBg : normalBg,
-                    LeftBg = w.PinnedSide == EdgeSide.Left ? selectedBg : normalBg,
-                    AutoBg = w.PinnedSide == null ? selectedBg : normalBg,
-                    RightBg = w.PinnedSide == EdgeSide.Right ? selectedBg : normalBg
-                };
+                    role,
+                    isMain ? stageBg : normalBg,
+                    isMain ? selectedBg : normalBg,
+                    w.PinnedSide == EdgeSide.Left ? selectedBg : normalBg,
+                    w.PinnedSide == null ? selectedBg : normalBg,
+                    w.PinnedSide == EdgeSide.Right ? selectedBg : normalBg);
             })
             .ToList();
 
@@ -382,51 +393,107 @@ public partial class MainWindow : Window
             DesktopPreviewGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(ratio, GridUnitType.Star) });
 
             var bg = plan.IsActive
-                ? new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(2, 132, 199))
-                : new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(51, 65, 85));
+                ? new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromArgb(0xFF, 2, 132, 199))
+                : new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromArgb(0xFF, 51, 65, 85));
 
             var borderBrush = plan.IsActive
                 ? new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(56, 189, 248))
                 : new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(71, 85, 105));
 
+            // Role badge (MAIN / LEFT / RIGHT)
+            string roleText = plan.IsActive
+                ? $"MAIN ({(int)_manager.Settings.ActiveWidthPercent}%)"
+                : plan.Window.AssignedSide == EdgeSide.Left ? "LEFT" : "RIGHT";
+
+            var roleBadge = new TextBlock
+            {
+                Text = roleText,
+                FontSize = 9,
+                FontWeight = FontWeights.Bold,
+                Foreground = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(224, 242, 254)),
+                HorizontalAlignment = System.Windows.HorizontalAlignment.Center,
+                Margin = new Thickness(0, 0, 0, 3)
+            };
+
+            // App icon
+            plan.Window.AppIcon ??= WindowHelper.GetWindowIcon(plan.Window.Hwnd);
+            UIElement iconElement;
+            if (plan.Window.AppIcon != null)
+            {
+                iconElement = new System.Windows.Controls.Image
+                {
+                    Source = plan.Window.AppIcon,
+                    Width = 28,
+                    Height = 28,
+                    Stretch = System.Windows.Media.Stretch.Uniform,
+                    HorizontalAlignment = System.Windows.HorizontalAlignment.Center,
+                    Margin = new Thickness(0, 0, 0, 4)
+                };
+                RenderOptions.SetBitmapScalingMode((DependencyObject)iconElement, System.Windows.Media.BitmapScalingMode.HighQuality);
+            }
+            else
+            {
+                string mono = plan.Window.ProcessName.Length >= 2
+                    ? plan.Window.ProcessName[..2].ToUpperInvariant()
+                    : plan.Window.ProcessName.ToUpperInvariant();
+                iconElement = new Border
+                {
+                    Width = 28,
+                    Height = 28,
+                    Background = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromArgb(0x60, 15, 23, 42)),
+                    CornerRadius = new CornerRadius(6),
+                    HorizontalAlignment = System.Windows.HorizontalAlignment.Center,
+                    Margin = new Thickness(0, 0, 0, 4),
+                    Child = new TextBlock
+                    {
+                        Text = mono,
+                        FontSize = 11,
+                        FontWeight = FontWeights.Bold,
+                        Foreground = System.Windows.Media.Brushes.White,
+                        HorizontalAlignment = System.Windows.HorizontalAlignment.Center,
+                        VerticalAlignment = VerticalAlignment.Center
+                    }
+                };
+            }
+
+            // Process name
+            var nameLabel = new TextBlock
+            {
+                Text = plan.Window.ProcessName,
+                FontSize = 10,
+                FontWeight = FontWeights.SemiBold,
+                Foreground = System.Windows.Media.Brushes.White,
+                TextTrimming = TextTrimming.CharacterEllipsis,
+                HorizontalAlignment = System.Windows.HorizontalAlignment.Center,
+                TextAlignment = System.Windows.TextAlignment.Center
+            };
+
+            // Window title (active tile only, or on all in full width)
             var stack = new StackPanel
             {
                 VerticalAlignment = VerticalAlignment.Center,
                 HorizontalAlignment = System.Windows.HorizontalAlignment.Center
             };
-
-            stack.Children.Add(new TextBlock
-            {
-                Text = plan.IsActive ? $"MAIN ({(int)_manager.Settings.ActiveWidthPercent}%)" : (plan.Window.AssignedSide == EdgeSide.Left ? "LEFT" : "RIGHT"),
-                FontSize = 10,
-                FontWeight = FontWeights.Bold,
-                Foreground = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(224, 242, 254)),
-                HorizontalAlignment = System.Windows.HorizontalAlignment.Center
-            });
-
-            stack.Children.Add(new TextBlock
-            {
-                Text = plan.Window.ProcessName,
-                FontSize = 12,
-                FontWeight = FontWeights.SemiBold,
-                Foreground = System.Windows.Media.Brushes.White,
-                TextTrimming = TextTrimming.CharacterEllipsis,
-                HorizontalAlignment = System.Windows.HorizontalAlignment.Center
-            });
+            stack.Children.Add(roleBadge);
+            stack.Children.Add(iconElement);
+            stack.Children.Add(nameLabel);
 
             if (plan.IsActive)
             {
                 stack.Children.Add(new TextBlock
                 {
                     Text = plan.Window.Title,
-                    FontSize = 11,
-                    Foreground = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(226, 232, 240)),
+                    FontSize = 10,
+                    Foreground = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(186, 230, 253)),
                     TextTrimming = TextTrimming.CharacterEllipsis,
                     MaxWidth = 320,
-                    HorizontalAlignment = System.Windows.HorizontalAlignment.Center
+                    Margin = new Thickness(0, 2, 0, 0),
+                    HorizontalAlignment = System.Windows.HorizontalAlignment.Center,
+                    TextAlignment = System.Windows.TextAlignment.Center
                 });
             }
 
+            var dropHighlightBrush = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(56, 189, 248));
             var tile = new Border
             {
                 Background = bg,
@@ -435,16 +502,142 @@ public partial class MainWindow : Window
                 CornerRadius = new CornerRadius(6),
                 Margin = new Thickness(2),
                 Padding = new Thickness(6),
+                AllowDrop = true,
                 Cursor = System.Windows.Input.Cursors.Hand,
-                ToolTip = $"{plan.Window.ProcessName}: {plan.Window.Title}\nClick to set as Main stage",
+                ToolTip = $"{plan.Window.ProcessName}: {plan.Window.Title}\nClick to set Main • Drag onto another slot to move/arrange",
                 Tag = plan.Window.Hwnd,
                 Child = stack
             };
-            tile.MouseLeftButtonUp += (_, _) => _manager.SetMainWindowForDesktop(plan.Window.Hwnd);
+
+            var targetHwnd = plan.Window.Hwnd;
+            var targetIsActive = plan.IsActive;
+            var targetSide = plan.Window.AssignedSide;
+
+            tile.PreviewMouseLeftButtonDown += (_, e) =>
+            {
+                _dragStartPoint = e.GetPosition(this);
+                _dragSourceHwnd = targetHwnd;
+            };
+            tile.PreviewMouseMove += (_, e) =>
+            {
+                if (e.LeftButton != System.Windows.Input.MouseButtonState.Pressed || _dragSourceHwnd != targetHwnd)
+                    return;
+
+                var diff = _dragStartPoint - e.GetPosition(this);
+                if (Math.Abs(diff.X) > SystemParameters.MinimumHorizontalDragDistance ||
+                    Math.Abs(diff.Y) > SystemParameters.MinimumVerticalDragDistance)
+                {
+                    _dragSourceHwnd = IntPtr.Zero;
+                    System.Windows.DragDrop.DoDragDrop(tile, targetHwnd, System.Windows.DragDropEffects.Move);
+                }
+            };
+            tile.MouseLeftButtonUp += (_, _) =>
+            {
+                if (_dragSourceHwnd == targetHwnd)
+                {
+                    _dragSourceHwnd = IntPtr.Zero;
+                    _manager.SetMainWindowForDesktop(targetHwnd);
+                }
+            };
+            tile.DragEnter += (_, e) =>
+            {
+                if (e.Data.GetDataPresent(typeof(IntPtr)))
+                {
+                    tile.BorderBrush = dropHighlightBrush;
+                    tile.BorderThickness = new Thickness(2);
+                }
+            };
+            tile.DragLeave += (_, _) =>
+            {
+                tile.BorderBrush = borderBrush;
+                tile.BorderThickness = new Thickness(1);
+            };
+            tile.DragOver += (_, e) =>
+            {
+                e.Effects = e.Data.GetDataPresent(typeof(IntPtr))
+                    ? System.Windows.DragDropEffects.Move
+                    : System.Windows.DragDropEffects.None;
+                e.Handled = true;
+            };
+            tile.Drop += (_, e) =>
+            {
+                tile.BorderBrush = borderBrush;
+                tile.BorderThickness = new Thickness(1);
+                if (e.Data.GetData(typeof(IntPtr)) is IntPtr sourceHwnd && sourceHwnd != IntPtr.Zero && sourceHwnd != targetHwnd)
+                {
+                    if (targetIsActive)
+                        _manager.SetMainWindowForDesktop(sourceHwnd);
+                    else
+                        _manager.ReorderWindow(sourceHwnd, targetHwnd, targetSide);
+                }
+                e.Handled = true;
+            };
 
             Grid.SetColumn(tile, i);
             DesktopPreviewGrid.Children.Add(tile);
         }
+    }
+
+    private void OnListPreviewMouseLeftButtonDown(object sender, System.Windows.Input.MouseButtonEventArgs e)
+    {
+        if (FindVisualParent<System.Windows.Controls.Button>(e.OriginalSource as DependencyObject) != null)
+        {
+            _dragSourceHwnd = IntPtr.Zero;
+            return;
+        }
+
+        var item = FindVisualParent<ListBoxItem>(e.OriginalSource as DependencyObject);
+        if (item?.DataContext is WindowRowItem row)
+        {
+            _dragStartPoint = e.GetPosition(this);
+            _dragSourceHwnd = row.Hwnd;
+        }
+    }
+
+    private void OnListPreviewMouseMove(object sender, System.Windows.Input.MouseEventArgs e)
+    {
+        if (e.LeftButton != System.Windows.Input.MouseButtonState.Pressed || _dragSourceHwnd == IntPtr.Zero)
+            return;
+
+        var diff = _dragStartPoint - e.GetPosition(this);
+        if (Math.Abs(diff.X) > SystemParameters.MinimumHorizontalDragDistance ||
+            Math.Abs(diff.Y) > SystemParameters.MinimumVerticalDragDistance)
+        {
+            var hwnd = _dragSourceHwnd;
+            _dragSourceHwnd = IntPtr.Zero;
+            System.Windows.DragDrop.DoDragDrop(ManagedWindowsList, hwnd, System.Windows.DragDropEffects.Move);
+        }
+    }
+
+    private void OnListDragOver(object sender, System.Windows.DragEventArgs e)
+    {
+        e.Effects = e.Data.GetDataPresent(typeof(IntPtr))
+            ? System.Windows.DragDropEffects.Move
+            : System.Windows.DragDropEffects.None;
+        e.Handled = true;
+    }
+
+    private void OnListDrop(object sender, System.Windows.DragEventArgs e)
+    {
+        if (e.Data.GetData(typeof(IntPtr)) is not IntPtr sourceHwnd || sourceHwnd == IntPtr.Zero)
+            return;
+
+        var targetContainer = FindVisualParent<ListBoxItem>(e.OriginalSource as DependencyObject);
+        if (targetContainer?.DataContext is WindowRowItem targetRow && targetRow.Hwnd != sourceHwnd)
+        {
+            _manager.ReorderWindow(sourceHwnd, targetRow.Hwnd);
+        }
+        e.Handled = true;
+    }
+
+    private static T? FindVisualParent<T>(DependencyObject? child) where T : DependencyObject
+    {
+        while (child != null)
+        {
+            if (child is T found) return found;
+            child = System.Windows.Media.VisualTreeHelper.GetParent(child);
+        }
+        return null;
     }
 
     private void OnPrevDesktopClick(object sender, RoutedEventArgs e)

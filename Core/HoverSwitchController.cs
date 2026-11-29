@@ -15,8 +15,10 @@ internal sealed class HoverSwitchController : IDisposable
     private IntPtr _candidateHwnd;
     private DateTime _hoverStartedUtc;
     private bool _requireEnterActiveStage;
+    private int _tickCount;
 
     public event Action<IntPtr>? HoverSwitchRequested;
+    public event Action? FullscreenCheckRequested;
 
     public HoverSwitchController(
         Dispatcher dispatcher,
@@ -49,7 +51,19 @@ internal sealed class HoverSwitchController : IDisposable
     private void OnPollTick(object? sender, EventArgs e)
     {
         var settings = _getSettings();
-        if (!settings.Enabled || !settings.IsHoverEnabled)
+        if (!settings.Enabled)
+        {
+            ResetCandidate();
+            _requireEnterActiveStage = false;
+            return;
+        }
+
+        if (++_tickCount % 10 == 0)
+        {
+            FullscreenCheckRequested?.Invoke();
+        }
+
+        if (!settings.IsHoverEnabled)
         {
             ResetCandidate();
             _requireEnterActiveStage = false;
