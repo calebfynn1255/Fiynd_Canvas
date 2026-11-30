@@ -13,7 +13,7 @@ using System.Reflection;
 [assembly: System.Reflection.AssemblyCompanyAttribute("FiyndCanvas")]
 [assembly: System.Reflection.AssemblyConfigurationAttribute("Release")]
 [assembly: System.Reflection.AssemblyFileVersionAttribute("1.0.0.0")]
-[assembly: System.Reflection.AssemblyInformationalVersionAttribute("1.0.0+ad8543b055364acb942a5acf0dd52d7b93929d22")]
+[assembly: System.Reflection.AssemblyInformationalVersionAttribute("1.0.0+66d02bb38321d524ba1a81dbc121f88f9a516ece")]
 [assembly: System.Reflection.AssemblyProductAttribute("FiyndCanvas")]
 [assembly: System.Reflection.AssemblyTitleAttribute("FiyndCanvas")]
 [assembly: System.Reflection.AssemblyVersionAttribute("1.0.0.0")]

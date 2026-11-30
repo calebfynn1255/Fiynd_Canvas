@@ -354,6 +354,13 @@ internal sealed class OpenCanvasManager : IDisposable
                     existing.MonitorHandle = currentMon.Handle;
                     changed = true;
                 }
+
+                var currentDesktopId = VirtualDesktopHelper.GetWindowDesktopId(hwnd);
+                if (currentDesktopId.HasValue && existing.VirtualDesktopId != currentDesktopId)
+                {
+                    existing.VirtualDesktopId = currentDesktopId;
+                    changed = true;
+                }
                 continue;
             }
 
@@ -433,7 +440,7 @@ internal sealed class OpenCanvasManager : IDisposable
     {
         var onDesktop = _windows.Values
             .Where(w => w.MonitorHandle == monitor.Handle && w.IsManaged && !w.IsMinimized && NativeMethods.IsWindow(w.Hwnd))
-            .Where(w => virtualDesktopId == null || w.VirtualDesktopId == virtualDesktopId)
+            .Where(w => virtualDesktopId == null || w.VirtualDesktopId == null || w.VirtualDesktopId == virtualDesktopId)
             .ToList();
 
         if (onDesktop.Count == 0)

@@ -40,6 +40,11 @@ public partial class MainWindow : Window
         _exitAction = exitAction;
 
         _manager.StateChanged += () => Dispatcher.Invoke(RefreshLists);
+        IsVisibleChanged += (_, _) =>
+        {
+            if (IsVisible)
+                _manager.ScanEligibleWindows(relayoutIfEnabled: false);
+        };
         LoadFromSettings();
         RefreshLists();
     }
@@ -301,7 +306,7 @@ public partial class MainWindow : Window
         var windowsForTarget = _manager.GetManagedWindows()
             .Where(w => currentTarget == null ||
                         (w.MonitorHandle == currentTarget.Monitor.Handle &&
-                         (currentTarget.VirtualDesktopId == null || w.VirtualDesktopId == currentTarget.VirtualDesktopId)))
+                         (currentTarget.VirtualDesktopId == null || w.VirtualDesktopId == null || w.VirtualDesktopId == currentTarget.VirtualDesktopId)))
             .ToList();
 
         var activeOnPreview = previewPlans.FirstOrDefault(p => p.IsActive)?.Window;
